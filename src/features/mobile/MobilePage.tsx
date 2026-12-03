@@ -143,7 +143,7 @@ export const MobilePage = () => {
           Sends requests to Adena Mobile through deep links. The wallet answers by opening the callback URL with <code>?response=</code>; pending requests are saved in
           the history and completed when the response arrives.
         </p>
-        <Link to="/mobile/gnoswap">dev.gnoswap quick links →</Link>
+        <Link to="/mobile/example">Quick test links →</Link>
       </section>
 
       {callback && <CallbackBanner result={callback} onDismiss={dismiss} />}

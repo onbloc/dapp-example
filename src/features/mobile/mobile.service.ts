@@ -2,7 +2,7 @@ import type { DeepLinkAction, FormValues } from '@/core/action';
 import { addHistory, findHistoryByRequestId, updateHistory, type HistoryEntry } from '@/features/history/history.store';
 import { createId } from '@/lib/id';
 
-import { mobileSessionStore, mobileSettingsStore } from './mobile.store';
+import { mobileSessionStore, mobileSettingsStore, type MobileSettings } from './mobile.store';
 import { buildRequestUrl, parseResponseParam, validateCallback, type DappRequestPayload, type DappResponse } from './protocol';
 
 export interface PreparedRequest {
@@ -10,8 +10,8 @@ export interface PreparedRequest {
   url: string;
 }
 
-export const prepareRequest = (action: DeepLinkAction, values: FormValues): PreparedRequest => {
-  const settings = mobileSettingsStore.get();
+export const prepareRequest = (action: DeepLinkAction, values: FormValues, overrides: Partial<MobileSettings> = {}): PreparedRequest => {
+  const settings = { ...mobileSettingsStore.get(), ...overrides };
   const callbackError = validateCallback(settings.callback);
 
   if (callbackError) {

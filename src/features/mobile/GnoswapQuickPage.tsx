@@ -71,6 +71,26 @@ const buildSteps = (routerAddress: string): DeepLinkAction[] => [
   },
 ];
 
+// The wallet accepts each request id once, so a displayed QR is replaced with a fresh request.
+const QR_ROTATE_MS = 5_000;
+
+const useRotation = (): number => {
+  const [tick, setTick] = useState(0);
+
+  useEffect(() => {
+    const next = () => setTick(value => value + 1);
+    const onVisible = () => document.visibilityState === 'visible' && next();
+    const timer = setInterval(next, QR_ROTATE_MS);
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, []);
+
+  return tick;
+};
+
 const StepCard = ({ action, address, returnToPage }: { action: DeepLinkAction; address: string; returnToPage: boolean }) => {
   const needsAddress = action.id !== 'gnoswap-quick-connect';
   const values = useMemo(() => ({ address }), [address]);
@@ -78,6 +98,8 @@ const StepCard = ({ action, address, returnToPage }: { action: DeepLinkAction; a
     () => ({ callback: needsAddress && !returnToPage ? '' : quickCallback(), expiresInMinutes: EXPIRES_IN_MINUTES }),
     [needsAddress, returnToPage],
   );
+
+  const tick = useRotation();
 
   const prepared = useMemo(() => {
     if (needsAddress && !address) {
@@ -88,7 +110,8 @@ const StepCard = ({ action, address, returnToPage }: { action: DeepLinkAction; a
     } catch (error) {
       return { ok: false as const, error: error instanceof Error ? error.message : String(error) };
     }
-  }, [action, values, overrides, needsAddress, address]);
+    // tick only forces a new request id and expiry.
+  }, [action, values, overrides, needsAddress, address, tick]);
 
   const open = () => {
     // A fresh request id per launch, so the callback matches exactly one history entry.
@@ -109,6 +132,7 @@ const StepCard = ({ action, address, returnToPage }: { action: DeepLinkAction; a
       {prepared.ok ? (
         <>
           <QrCode value={prepared.url} />
+          <p className="hint">A new QR every {QR_ROTATE_MS / 1000} s: Adena accepts each request once.</p>
           <div className="card-actions">
             <Button variant="primary" size="lg" icon={<ExternalIcon />} onClick={open}>
               Open in Adena

@@ -134,4 +134,4 @@ Templates are declared on an action (`ActionDef.templates`); see `src/features/m
 
 Steps 2 and 3 are signed by the connected account, so they are built after Connect. Connect returns to this page. A QR Connect returns to the phone instead of the desktop, so the address can also be entered by hand to build the next QR codes on the desktop.
 
-Steps 2 and 3 leave out `callback` by default, so after broadcasting Adena Mobile shows the transaction in the app. Check **Return to this page after a broadcast** to send the response back instead. Requests expire after 60 minutes, because the wallet requires `expiresAt` on transactions.
+Steps 2 and 3 leave out `callback` by default, so after broadcasting Adena Mobile shows the transaction in the app. Check **Return to this page after a broadcast** to send the response back instead. Requests expire after 60 minutes, because the wallet requires `expiresAt` on transactions. Adena accepts each request id once, so every QR code is rebuilt as a new request every 5 seconds and when the page becomes visible again.

@@ -133,3 +133,5 @@ Templates are declared on an action (`ActionDef.templates`); see `src/features/m
 3. Swap 1 GNOT → GNS (the template above, with a minimum received of `0`)
 
 Steps 2 and 3 are signed by the connected account, so they are built after Connect. Responses return to this page. A QR Connect returns to the phone instead of the desktop, so the address can also be entered by hand to build the next QR codes on the desktop.
+
+After a successful broadcast the page opens the transaction on Gnoscan (custom network, `dev.rpc.gnoswap.io`). Uncheck the option on the page to stay on it instead.

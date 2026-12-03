@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router';
 
+import { GNO_MOBILE_NETWORKS } from '@/config/networks';
 import type { DeepLinkAction } from '@/core/action';
 import { msgSend } from '@/core/gno-messages';
 import { derivePkgAddress } from '@/lib/gno-address';
@@ -21,9 +22,16 @@ import { buildGnotToGnsSwap, GNOSWAP } from './templates/gnoswap-swap';
 
 export const QUICK_RECIPIENT = 'g1ffzxha57dh0qgv9ma5v393ur0zexfvp6lsjpae';
 const ONE_GNOT_UGNOT = '1000000';
+const GNOSWAP_RPC = GNO_MOBILE_NETWORKS.find(network => network.chainId === GNOSWAP.chainId)?.rpc ?? '';
 
 // Persisted apart from the session so an unmatched Connect (opened from a QR) can still fill it.
 const quickAddressStore = createPersistedStore<string>('mobile:gnoswap:address:v1', '');
+
+const redirectStore = createPersistedStore<boolean>('mobile:gnoswap:redirect:v1', true);
+
+// Gnoscan custom-network link, matching Adena Mobile for networks without an apiUrl.
+export const gnoscanTxUrl = (hash: string): string =>
+  `https://gnoscan.io/transactions/details?type=custom&rpcUrl=${encodeURIComponent(GNOSWAP_RPC)}&txhash=${encodeURIComponent(hash)}`;
 
 const quickCallback = () => `${window.location.origin}${import.meta.env.BASE_URL}mobile/gnoswap`;
 
@@ -119,6 +127,7 @@ export const GnoswapQuickPage = () => {
   const [callback, dismiss] = useWalletCallback();
   const session = useStore(mobileSessionStore);
   const stored = useStore(quickAddressStore);
+  const redirect = useStore(redirectStore);
   const [routerAddress, setRouterAddress] = useState('');
   const address = (stored || session?.address || '').trim();
 
@@ -130,6 +139,9 @@ export const GnoswapQuickPage = () => {
     const data = callback && 'response' in callback && callback.response.status === 'success' ? callback.response.data : undefined;
     if (data && typeof data.address === 'string' && 'publicKey' in data) {
       quickAddressStore.set(data.address);
+    }
+    if (data && typeof data.hash === 'string' && redirectStore.get()) {
+      window.location.assign(gnoscanTxUrl(data.hash));
     }
   }, [callback]);
 
@@ -178,6 +190,10 @@ export const GnoswapQuickPage = () => {
               </Button>
             </div>
           </div>
+          <label className="check">
+            <input type="checkbox" checked={redirect} onChange={event => redirectStore.set(event.target.checked)} />
+            Open the transaction on Gnoscan after a successful broadcast
+          </label>
         </div>
       </article>
 

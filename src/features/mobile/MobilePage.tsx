@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { useSearchParams } from 'react-router';
+import { Link, useSearchParams } from 'react-router';
 
 import { ActionGroups, GroupNav } from '@/features/actions/ActionGroups';
 import { stringify } from '@/lib/json';
@@ -16,7 +16,7 @@ import { defaultCallback, mobileSessionStore, mobileSettingsStore, type MobileSe
 import { RESPONSE_PARAM, validateCallback } from './protocol';
 
 // Reads `?response=` once, records it, and strips it from the URL so a reload does not replay it.
-const useWalletCallback = () => {
+export const useWalletCallback = () => {
   const [params, setParams] = useSearchParams();
   const [result, setResult] = useState<CallbackResult | { error: string } | null>(null);
   const encoded = params.get(RESPONSE_PARAM);
@@ -45,7 +45,7 @@ const useWalletCallback = () => {
   return [result, () => setResult(null)] as const;
 };
 
-const CallbackBanner = ({ result, onDismiss }: { result: CallbackResult | { error: string }; onDismiss: () => void }) => {
+export const CallbackBanner = ({ result, onDismiss }: { result: CallbackResult | { error: string }; onDismiss: () => void }) => {
   const failed = 'error' in result || result.response.status === 'failure';
   const title = 'error' in result ? 'Could not read the wallet response' : `${result.entry?.title ?? 'Unmatched request'} · ${result.response.status}`;
 
@@ -143,6 +143,7 @@ export const MobilePage = () => {
           Sends requests to Adena Mobile through deep links. The wallet answers by opening the callback URL with <code>?response=</code>; pending requests are saved in
           the history and completed when the response arrives.
         </p>
+        <Link to="/mobile/gnoswap">dev.gnoswap quick links →</Link>
       </section>
 
       {callback && <CallbackBanner result={callback} onDismiss={dismiss} />}

@@ -8,6 +8,7 @@ Examples for integrating the Adena wallet from a dApp, on two platforms:
 | --- | --- | --- |
 | `/` | Web | Provider injected by the Adena browser extension (`window.adena`) |
 | `/mobile` | Mobile | Adena Mobile deep links (`adena://request`) |
+| `/mobile/gnoswap` | Mobile | Quick links and QR codes for testing on `dev.gnoswap` |
 
 Switch between them with the **Web / Mobile** toggle in the header. Every execution (inputs, request, result) is saved to the **History** drawer in `localStorage`, and can be loaded back into its form. The header also switches between the light (default) and dark themes.
 
@@ -78,7 +79,7 @@ Response: <callback>?response=<base64url(JSON response)>
   "version": 1,
   "id": "req-123",                       // echoed back as requestId
   "method": "connect",                   // connect | sign-transaction | sign-and-broadcast
-  "callback": "https://example.com/cb",  // https, plain ASCII host
+  "callback": "https://example.com/cb",  // https, plain ASCII host; optional for sign-and-broadcast
   "dapp": { "name": "My dApp", "url": "https://example.com", "icon": "https://example.com/icon.svg" },
   "chainId": "gnoland-1",                // required for transactions
   "expiresAt": 1767225600000,            // optional, epoch ms
@@ -122,3 +123,15 @@ The callback must be `https`. For local testing on a device, run `npm run dev:ht
 A minimum received of `0` disables slippage protection, so the swap executes at any price. Use it for testing only.
 
 Templates are declared on an action (`ActionDef.templates`); see `src/features/mobile/templates`.
+
+### dev.gnoswap quick links
+
+`/mobile/gnoswap` lists fixed requests for testing Adena Mobile on `dev.gnoswap`, each with an **Open in Adena** button, a copyable link and a QR code:
+
+1. Connect Account
+2. Send 1 GNOT to `g1ffzxha57dh0qgv9ma5v393ur0zexfvp6lsjpae`
+3. Swap 1 GNOT → GNS (the template above, with a minimum received of `0`)
+
+Steps 2 and 3 are signed by the connected account, so they are built after Connect. Connect returns to this page. A QR Connect returns to the phone instead of the desktop, so the address can also be entered by hand to build the next QR codes on the desktop.
+
+Steps 2 and 3 leave out `callback` by default, so after broadcasting Adena Mobile shows the transaction in the app. Check **Return to this page after a broadcast** to send the response back instead. Requests expire after 60 minutes, because the wallet requires `expiresAt` on transactions. Adena accepts each request id once, so every QR code is rebuilt as a new request every 5 seconds and when the page becomes visible again.

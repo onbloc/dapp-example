@@ -33,7 +33,8 @@ export interface DappRequestBody {
 export interface DappRequestPayload extends DappRequestBody {
   version: number;
   id: string;
-  callback: string;
+  // Optional for sign-and-broadcast only: the wallet then opens the transaction in the app.
+  callback?: string;
   dapp: { name: string; url?: string; icon?: string };
   expiresAt?: number;
 }

@@ -2,7 +2,7 @@ import type { DeepLinkAction, FormValues } from '@/core/action';
 import { addHistory, findHistoryByRequestId, updateHistory, type HistoryEntry } from '@/features/history/history.store';
 import { createId } from '@/lib/id';
 
-import { mobileSessionStore, mobileSettingsStore } from './mobile.store';
+import { mobileSessionStore, mobileSettingsStore, type MobileSettings } from './mobile.store';
 import { buildRequestUrl, parseResponseParam, validateCallback, type DappRequestPayload, type DappResponse } from './protocol';
 
 export interface PreparedRequest {
@@ -10,9 +10,11 @@ export interface PreparedRequest {
   url: string;
 }
 
-export const prepareRequest = (action: DeepLinkAction, values: FormValues): PreparedRequest => {
-  const settings = mobileSettingsStore.get();
-  const callbackError = validateCallback(settings.callback);
+export const prepareRequest = (action: DeepLinkAction, values: FormValues, overrides: Partial<MobileSettings> = {}): PreparedRequest => {
+  const settings = { ...mobileSettingsStore.get(), ...overrides };
+  const body = action.build(values);
+  const callback = settings.callback.trim();
+  const callbackError = callback || body.method !== 'sign-and-broadcast' ? validateCallback(callback) : null;
 
   if (callbackError) {
     throw new Error(`${callbackError}. Update the callback URL in Settings.`);
@@ -23,10 +25,10 @@ export const prepareRequest = (action: DeepLinkAction, values: FormValues): Prep
   const payload: DappRequestPayload = {
     version: 1,
     id: createId('req'),
-    callback: settings.callback,
+    ...(callback ? { callback } : {}),
     dapp: { name: settings.dappName || 'Adena dApp Example', url: appUrl, icon: `${appUrl}favicon.svg` },
     ...(minutes > 0 ? { expiresAt: Date.now() + minutes * 60_000 } : {}),
-    ...action.build(values),
+    ...body,
   };
 
   return { payload, url: buildRequestUrl(payload) };

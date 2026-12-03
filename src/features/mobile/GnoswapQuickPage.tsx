@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router';
 
-import { GNO_MOBILE_NETWORKS } from '@/config/networks';
 import type { DeepLinkAction } from '@/core/action';
 import { msgSend } from '@/core/gno-messages';
 import { derivePkgAddress } from '@/lib/gno-address';
@@ -22,16 +21,14 @@ import { buildGnotToGnsSwap, GNOSWAP } from './templates/gnoswap-swap';
 
 export const QUICK_RECIPIENT = 'g1ffzxha57dh0qgv9ma5v393ur0zexfvp6lsjpae';
 const ONE_GNOT_UGNOT = '1000000';
-const GNOSWAP_RPC = GNO_MOBILE_NETWORKS.find(network => network.chainId === GNOSWAP.chainId)?.rpc ?? '';
+// The wallet requires expiresAt on transaction requests, at most 24 h ahead.
+const EXPIRES_IN_MINUTES = '60';
 
 // Persisted apart from the session so an unmatched Connect (opened from a QR) can still fill it.
 const quickAddressStore = createPersistedStore<string>('mobile:gnoswap:address:v1', '');
 
-const redirectStore = createPersistedStore<boolean>('mobile:gnoswap:redirect:v1', true);
-
-// Gnoscan custom-network link, matching Adena Mobile for networks without an apiUrl.
-export const gnoscanTxUrl = (hash: string): string =>
-  `https://gnoscan.io/transactions/details?type=custom&rpcUrl=${encodeURIComponent(GNOSWAP_RPC)}&txhash=${encodeURIComponent(hash)}`;
+// Off by default: without a callback the wallet opens the broadcast transaction in the app.
+const returnStore = createPersistedStore<boolean>('mobile:gnoswap:return:v1', false);
 
 const quickCallback = () => `${window.location.origin}${import.meta.env.BASE_URL}mobile/gnoswap`;
 
@@ -74,10 +71,13 @@ const buildSteps = (routerAddress: string): DeepLinkAction[] => [
   },
 ];
 
-const StepCard = ({ action, address }: { action: DeepLinkAction; address: string }) => {
+const StepCard = ({ action, address, returnToPage }: { action: DeepLinkAction; address: string; returnToPage: boolean }) => {
   const needsAddress = action.id !== 'gnoswap-quick-connect';
   const values = useMemo(() => ({ address }), [address]);
-  const overrides = useMemo(() => ({ callback: quickCallback(), expiresInMinutes: '0' }), []);
+  const overrides = useMemo(
+    () => ({ callback: needsAddress && !returnToPage ? '' : quickCallback(), expiresInMinutes: EXPIRES_IN_MINUTES }),
+    [needsAddress, returnToPage],
+  );
 
   const prepared = useMemo(() => {
     if (needsAddress && !address) {
@@ -127,7 +127,7 @@ export const GnoswapQuickPage = () => {
   const [callback, dismiss] = useWalletCallback();
   const session = useStore(mobileSessionStore);
   const stored = useStore(quickAddressStore);
-  const redirect = useStore(redirectStore);
+  const returnToPage = useStore(returnStore);
   const [routerAddress, setRouterAddress] = useState('');
   const address = (stored || session?.address || '').trim();
 
@@ -140,9 +140,6 @@ export const GnoswapQuickPage = () => {
     if (data && typeof data.address === 'string' && 'publicKey' in data) {
       quickAddressStore.set(data.address);
     }
-    if (data && typeof data.hash === 'string' && redirectStore.get()) {
-      window.location.assign(gnoscanTxUrl(data.hash));
-    }
   }, [callback]);
 
   const steps = useMemo(() => (routerAddress ? buildSteps(routerAddress) : []), [routerAddress]);
@@ -153,8 +150,8 @@ export const GnoswapQuickPage = () => {
         <Badge tone="accent">{GNOSWAP.chainId} · quick links</Badge>
         <h1>GnoSwap Dev</h1>
         <p>
-          Fixed requests for testing Adena Mobile on <code>{GNOSWAP.chainId}</code>. Connect first: the send and swap links are signed by the connected account. Responses
-          return to this page.
+          Fixed requests for testing Adena Mobile on <code>{GNOSWAP.chainId}</code>. Connect first: the send and swap links are signed by the connected account. After a
+          broadcast, Adena shows the transaction in the app.
         </p>
         <Link to="/mobile">← All mobile examples</Link>
       </section>
@@ -191,15 +188,15 @@ export const GnoswapQuickPage = () => {
             </div>
           </div>
           <label className="check">
-            <input type="checkbox" checked={redirect} onChange={event => redirectStore.set(event.target.checked)} />
-            Open the transaction on Gnoscan after a successful broadcast
+            <input type="checkbox" checked={returnToPage} onChange={event => returnStore.set(event.target.checked)} />
+            Return to this page after a broadcast (off: Adena shows the transaction)
           </label>
         </div>
       </article>
 
       <div className="grid">
         {steps.map(step => (
-          <StepCard key={step.id} action={step} address={address} />
+          <StepCard key={step.id} action={step} address={address} returnToPage={returnToPage} />
         ))}
       </div>
     </div>

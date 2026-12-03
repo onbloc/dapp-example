@@ -12,7 +12,9 @@ export interface PreparedRequest {
 
 export const prepareRequest = (action: DeepLinkAction, values: FormValues, overrides: Partial<MobileSettings> = {}): PreparedRequest => {
   const settings = { ...mobileSettingsStore.get(), ...overrides };
-  const callbackError = validateCallback(settings.callback);
+  const body = action.build(values);
+  const callback = settings.callback.trim();
+  const callbackError = callback || body.method !== 'sign-and-broadcast' ? validateCallback(callback) : null;
 
   if (callbackError) {
     throw new Error(`${callbackError}. Update the callback URL in Settings.`);
@@ -23,10 +25,10 @@ export const prepareRequest = (action: DeepLinkAction, values: FormValues, overr
   const payload: DappRequestPayload = {
     version: 1,
     id: createId('req'),
-    callback: settings.callback,
+    ...(callback ? { callback } : {}),
     dapp: { name: settings.dappName || 'Adena dApp Example', url: appUrl, icon: `${appUrl}favicon.svg` },
     ...(minutes > 0 ? { expiresAt: Date.now() + minutes * 60_000 } : {}),
-    ...action.build(values),
+    ...body,
   };
 
   return { payload, url: buildRequestUrl(payload) };

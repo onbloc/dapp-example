@@ -57,6 +57,16 @@ describe('mobile deep link flow', () => {
     expect(() => prepareRequest(connect, connect.defaults)).toThrow(/https/);
   });
 
+  it('omits an empty callback only for sign-and-broadcast', () => {
+    const send = action('mobile-send');
+    const values = { ...send.defaults, from: 'g1from', to: 'g1to', amount: '1' };
+
+    expect(prepareRequest(send, values, { callback: '' }).payload).not.toHaveProperty('callback');
+    expect(() => prepareRequest(send, { ...values, mode: 'sign-transaction' }, { callback: '' })).toThrow(/https/);
+    const connect = action('mobile-connect');
+    expect(() => prepareRequest(connect, connect.defaults, { callback: '' })).toThrow(/https/);
+  });
+
   it('builds a send transaction with the fee only when both values are set', () => {
     const send = action('mobile-send');
     const base = { ...send.defaults, from: 'g1from', to: 'g1to', amount: '5', denom: 'ugnot' };

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Link } from 'react-router';
+import { Link, useSearchParams } from 'react-router';
 
 import type { DeepLinkAction } from '@/core/action';
 import { msgSend } from '@/core/gno-messages';
@@ -16,7 +16,8 @@ import { QrCode } from '../actions/QrCode';
 import { CallbackBanner, useWalletCallback } from './MobilePage';
 import { prepareRequest, recordRequest } from './mobile.service';
 import { mobileSessionStore } from './mobile.store';
-import type { GnoMessage } from './protocol';
+import { RESPONSE_PARAM, type GnoMessage } from './protocol';
+import { ADDRESS_PARAM, CHAIN_PARAM, isGnoAddress, QUICK_CHAINS, quickPageUrl, resolveQuickChain } from './quick-links';
 import { buildGnotToGnsSwap, GNOSWAP } from './templates/gnoswap-swap';
 
 export const QUICK_RECIPIENT = 'g1ffzxha57dh0qgv9ma5v393ur0zexfvp6lsjpae';
@@ -24,50 +25,45 @@ const ONE_GNOT_UGNOT = '1000000';
 // The wallet requires expiresAt on transaction requests, at most 24 h ahead.
 const EXPIRES_IN_MINUTES = '60';
 
-// Persisted apart from the session so an unmatched Connect (opened from a QR) can still fill it.
-const quickAddressStore = createPersistedStore<string>('mobile:gnoswap:address:v1', '');
-
 // Off by default: without a callback the wallet opens the broadcast transaction in the app.
-const returnStore = createPersistedStore<boolean>('mobile:gnoswap:return:v1', false);
+const returnStore = createPersistedStore<boolean>('mobile:example:return:v1', false);
 
-const quickCallback = () => `${window.location.origin}${import.meta.env.BASE_URL}mobile/gnoswap`;
-
-const tx = (messages: GnoMessage[]) => ({
+const tx = (chainId: string, messages: GnoMessage[]) => ({
   method: 'sign-and-broadcast' as const,
-  chainId: GNOSWAP.chainId,
+  chainId,
   params: { messages, memo: '' },
 });
 
-const buildSteps = (routerAddress: string): DeepLinkAction[] => [
+const buildSteps = (chainId: string, routerAddress: string): DeepLinkAction[] => [
   {
     kind: 'deeplink',
-    id: 'gnoswap-quick-connect',
-    group: 'gnoswap',
+    id: 'quick-connect',
+    group: 'quick',
     title: '1. Connect Account',
-    description: `Connect on ${GNOSWAP.chainId}.`,
+    description: `Connect on ${chainId}.`,
     fields: [],
     defaults: {},
-    build: () => ({ method: 'connect', chainId: GNOSWAP.chainId }),
+    build: () => ({ method: 'connect', chainId }),
   },
   {
     kind: 'deeplink',
-    id: 'gnoswap-quick-send',
-    group: 'gnoswap',
+    id: 'quick-send',
+    group: 'quick',
     title: '2. Send 1 GNOT',
     description: `/bank.MsgSend 1 GNOT to ${QUICK_RECIPIENT}.`,
     fields: [],
     defaults: {},
-    build: values => tx([msgSend(values.address, QUICK_RECIPIENT, `${ONE_GNOT_UGNOT}ugnot`)]),
+    build: values => tx(chainId, [msgSend(values.address, QUICK_RECIPIENT, `${ONE_GNOT_UGNOT}ugnot`)]),
   },
   {
     kind: 'deeplink',
-    id: 'gnoswap-quick-swap',
-    group: 'gnoswap',
+    id: 'quick-swap',
+    group: 'quick',
     title: '3. Swap 1 GNOT → GNS',
     description: 'Deposit → Approve → ExactInSwapRoute (wugnot:GNS 0.3%). Minimum received is 0.',
     fields: [],
     defaults: {},
-    build: values => tx(buildGnotToGnsSwap(values.address, ONE_GNOT_UGNOT, routerAddress)),
+    build: values => tx(chainId, buildGnotToGnsSwap(values.address, ONE_GNOT_UGNOT, routerAddress)),
   },
 ];
 
@@ -91,19 +87,30 @@ const useRotation = (): number => {
   return tick;
 };
 
-const StepCard = ({ action, address, returnToPage }: { action: DeepLinkAction; address: string; returnToPage: boolean }) => {
-  const needsAddress = action.id !== 'gnoswap-quick-connect';
+interface StepCardProps {
+  action: DeepLinkAction;
+  chainId: string;
+  address: string;
+  returnToPage: boolean;
+}
+
+const StepCard = ({ action, chainId, address, returnToPage }: StepCardProps) => {
+  const needsAddress = action.id !== 'quick-connect';
   const values = useMemo(() => ({ address }), [address]);
-  const overrides = useMemo(
-    () => ({ callback: needsAddress && !returnToPage ? '' : quickCallback(), expiresInMinutes: EXPIRES_IN_MINUTES }),
-    [needsAddress, returnToPage],
-  );
+  const overrides = useMemo(() => {
+    // Connect returns the address; a broadcast returns here only when asked to.
+    const callback = !needsAddress ? quickPageUrl({ [CHAIN_PARAM]: chainId }) : returnToPage ? quickPageUrl({ [CHAIN_PARAM]: chainId, [ADDRESS_PARAM]: address }) : '';
+    return { callback, expiresInMinutes: EXPIRES_IN_MINUTES };
+  }, [needsAddress, returnToPage, chainId, address]);
 
   const tick = useRotation();
 
   const prepared = useMemo(() => {
     if (needsAddress && !address) {
       return { ok: false as const, error: 'Connect first, or enter the account address above.' };
+    }
+    if (needsAddress && !isGnoAddress(address)) {
+      return { ok: false as const, error: `${address} is not a valid g1 address.` };
     }
     try {
       return { ok: true as const, ...prepareRequest(action, values, overrides) };
@@ -147,40 +154,62 @@ const StepCard = ({ action, address, returnToPage }: { action: DeepLinkAction; a
   );
 };
 
-export const GnoswapQuickPage = () => {
+export const MobileExamplePage = () => {
   const [callback, dismiss] = useWalletCallback();
+  const [params, setParams] = useSearchParams();
   const session = useStore(mobileSessionStore);
-  const stored = useStore(quickAddressStore);
   const returnToPage = useStore(returnStore);
   const [routerAddress, setRouterAddress] = useState('');
-  const address = (stored || session?.address || '').trim();
+  const chainId = resolveQuickChain(params.get(CHAIN_PARAM));
+  const addressParam = params.get(ADDRESS_PARAM);
+  const address = (addressParam ?? session?.address ?? '').trim();
+
+  // Page settings live in the URL, so a link or QR to this page carries them.
+  const setParam = (name: string, value: string, keepEmpty = false) =>
+    setParams(
+      prev => {
+        // Can run before the stripped ?response= reaches prev; never put it back.
+        prev.delete(RESPONSE_PARAM);
+        if (value || keepEmpty) {
+          prev.set(name, value);
+        } else {
+          prev.delete(name);
+        }
+        return prev;
+      },
+      { replace: true },
+    );
 
   useEffect(() => {
     derivePkgAddress(GNOSWAP.routerPkg).then(setRouterAddress);
   }, []);
 
   useEffect(() => {
+    // Also taken from an unmatched Connect, e.g. one opened from a desktop QR.
     const data = callback && 'response' in callback && callback.response.status === 'success' ? callback.response.data : undefined;
     if (data && typeof data.address === 'string' && 'publicKey' in data) {
-      quickAddressStore.set(data.address);
+      setParam(ADDRESS_PARAM, data.address);
     }
+    // Runs once per wallet response; setParam is recreated on every render.
   }, [callback]);
 
-  const steps = useMemo(() => (routerAddress ? buildSteps(routerAddress) : []), [routerAddress]);
+  const steps = useMemo(() => (routerAddress ? buildSteps(chainId, routerAddress) : []), [chainId, routerAddress]);
 
   return (
     <div className="page">
       <section className="hero">
-        <Badge tone="accent">{GNOSWAP.chainId} · quick links</Badge>
-        <h1>GnoSwap Dev</h1>
+        <Badge tone="accent">{chainId} · quick links</Badge>
+        <h1>Mobile Quick Test</h1>
         <p>
-          Fixed requests for testing Adena Mobile on <code>{GNOSWAP.chainId}</code>. Connect first: the send and swap links are signed by the connected account. After a
-          broadcast, Adena shows the transaction in the app.
+          Fixed requests for testing Adena Mobile. Connect first: the send and swap links are signed by the connected account. After a broadcast, Adena shows the
+          transaction in the app. Set <code>?chain=</code> and <code>?address=</code> in the URL to open this page preconfigured.
         </p>
         <Link to="/mobile">← All mobile examples</Link>
       </section>
 
       {callback && <CallbackBanner result={callback} onDismiss={dismiss} />}
+
+      {chainId === 'gnoland-1' && <div className="notice">Mainnet: steps 2 and 3 move real GNOT, and the swap has no slippage protection.</div>}
 
       {!isMobileDevice() && (
         <div className="notice">Scan a QR with the phone camera. A QR Connect returns to the phone, so enter the address below to build the next QR codes here.</div>
@@ -189,24 +218,34 @@ export const GnoswapQuickPage = () => {
       <article className="card compact">
         <header className="card-header">
           <div>
-            <h3>Account</h3>
-            <p>Filled from the Connect response. Used as the signer of steps 2 and 3.</p>
+            <h3>Settings</h3>
+            <p>Applied to every request on this page and kept in the URL.</p>
           </div>
-          <Badge tone={address ? 'success' : 'neutral'}>{address ? 'set' : 'not set'}</Badge>
+          <Badge tone={address ? 'success' : 'neutral'}>{address ? 'address set' : 'no address'}</Badge>
         </header>
         <div className="fields">
+          <div className="field">
+            <label htmlFor="quick-chain">Chain</label>
+            <select id="quick-chain" className="input" value={chainId} onChange={event => setParam(CHAIN_PARAM, event.target.value)}>
+              {QUICK_CHAINS.map(network => (
+                <option key={network.chainId} value={network.chainId}>
+                  {network.label} ({network.chainId})
+                </option>
+              ))}
+            </select>
+          </div>
           <div className="field">
             <label htmlFor="quick-address">Address</label>
             <div className="input-group">
               <input
                 id="quick-address"
                 className="input mono"
-                value={stored || session?.address || ''}
+                value={addressParam ?? session?.address ?? ''}
                 placeholder="g1..."
                 spellCheck={false}
-                onChange={event => quickAddressStore.set(event.target.value)}
+                onChange={event => setParam(ADDRESS_PARAM, event.target.value.trim(), true)}
               />
-              <Button size="sm" variant="ghost" onClick={() => (quickAddressStore.set(''), mobileSessionStore.set(null))}>
+              <Button size="sm" variant="ghost" onClick={() => (setParam(ADDRESS_PARAM, ''), mobileSessionStore.set(null))}>
                 Clear
               </Button>
             </div>
@@ -220,7 +259,7 @@ export const GnoswapQuickPage = () => {
 
       <div className="grid">
         {steps.map(step => (
-          <StepCard key={step.id} action={step} address={address} returnToPage={returnToPage} />
+          <StepCard key={step.id} action={step} chainId={chainId} address={address} returnToPage={returnToPage} />
         ))}
       </div>
     </div>

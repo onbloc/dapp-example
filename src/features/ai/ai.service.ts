@@ -54,7 +54,9 @@ export async function connect(wallet: AdenaProvider, signal: AbortSignal): Promi
   }
   if (!wallet.SignArbitrary) throw new Error('Update Adena to a version with SignArbitrary support.');
   const established = await wallet.AddEstablish('Adena dApp Example');
-  if (established.status !== 'success') throw new Error(established.message || 'Connection rejected.');
+  if (established.status !== 'success' && established.type !== 'ALREADY_CONNECTED') {
+    throw new Error(established.message || 'Connection rejected.');
+  }
   const { address, chainId } = unwrap(await wallet.GetAccount(), 'GetAccount');
   const challenge = await auth('challenge', { signer: address, chain_id: chainId }, signal);
   if (challenge.origin !== origin) throw new Error(`Set ONBLOC_AUTH_ORIGIN on the AI server to ${origin} and restart it.`);

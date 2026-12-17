@@ -65,6 +65,28 @@ it.each(['gnoland-1', 'onyx-1'])('authenticates and streams LangGraph responses 
   await expect(session.checkWallet()).rejects.toThrow(SessionEnded);
 });
 
+it('requests a fresh sign-in proof when Adena is already connected', async () => {
+  const { wallet, signal } = setup();
+  const connected = {
+    ...wallet,
+    AddEstablish: async () => ({ ...success({}), status: 'failure' as const, type: 'ALREADY_CONNECTED' }),
+  };
+  const session = await connect(connected, signal);
+  expect(session.address).toBe(address);
+  expect(wallet.SignArbitrary).toHaveBeenCalledWith({ signer: address, data: 'login', purpose: 'auth/SignIn' });
+});
+
+it('stops before the challenge when the user refuses the connection', async () => {
+  const { wallet, signal, request } = setup();
+  const rejected = {
+    ...wallet,
+    AddEstablish: async () => ({ ...success({}), status: 'failure' as const, type: 'REJECTED', message: 'Declined' }),
+  };
+  await expect(connect(rejected, signal)).rejects.toThrow('Declined');
+  expect(request).not.toHaveBeenCalled();
+  expect(wallet.SignArbitrary).not.toHaveBeenCalled();
+});
+
 it('rejects a mismatched origin before requesting a signature', async () => {
   const { wallet, signal } = setup('onyx-1', 'https://other.example');
   await expect(connect(wallet, signal)).rejects.toThrow('ONBLOC_AUTH_ORIGIN');

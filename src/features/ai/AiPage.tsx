@@ -7,6 +7,7 @@ import { Badge } from '@/ui/Badge';
 import { Button } from '@/ui/Button';
 
 import { type ChatSession, connect, conversationText, errorMessage, serviceUrl, SessionEnded } from './ai.service';
+import { Answer } from './Answer';
 import './ai.css';
 
 const examples = ['What is my GNOT balance?', 'Show my latest transfers', 'What is the current block height?'];
@@ -77,7 +78,8 @@ function Conversation({ session, newChat, signOut }: ConversationProps) {
         const text = conversationText(message);
         if (!text) return null;
         return <div key={message.id ?? index} className={`ai-${message.type}`}>
-          <strong>{message.type === 'human' ? 'You' : 'Onbloc AI'}</strong><p>{text}</p>
+          <strong>{message.type === 'human' ? 'You' : 'Onbloc AI'}</strong>
+          {message.type === 'human' ? <p>{text}</p> : <Answer text={text} />}
         </div>;
       })}
       {busy && <p role="status">{checking && !stream.isLoading ? 'Checking wallet…' : 'Responding…'}</p>}

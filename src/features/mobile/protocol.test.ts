@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { decodeBase64Url, encodeBase64Url } from '@/lib/base64url';
 
-import { assertMessages, buildRequestUrl, parseResponseParam, validateCallback, type DappRequestPayload } from './protocol';
+import { assertMessages, buildRequestUrl, parseResponseParam, validateCallback, validatePayload, validateSignArbitrary, type DappRequestPayload } from './protocol';
 
 const payload: DappRequestPayload = {
   version: 1,
@@ -60,5 +60,61 @@ describe('assertMessages', () => {
     expect(() => assertMessages([])).toThrow();
     expect(() => assertMessages(Array.from({ length: 17 }, () => ({ type: '/bank.MsgSend', value: {} })))).toThrow(/16/);
     expect(assertMessages([{ type: '/bank.MsgSend', value: {} }])).toHaveLength(1);
+  });
+});
+
+describe('validatePayload', () => {
+  const now = 1_000_000;
+  const tx: DappRequestPayload = {
+    version: 1,
+    id: 'req-2',
+    method: 'sign-and-broadcast',
+    callback: 'https://onbloc.github.io/dapp-example/mobile',
+    dapp: { name: 'Example', url: 'https://onbloc.github.io/dapp-example/' },
+    chainId: 'gnoland-1',
+    expiresAt: now + 60_000,
+    params: { messages: [{ type: '/bank.MsgSend', value: {} }] },
+  };
+
+  it('lets connect skip the expiry', () => {
+    expect(validatePayload(payload, now)).toBeNull();
+  });
+
+  it('requires an expiry within 24 h on every other method', () => {
+    expect(validatePayload({ ...tx, expiresAt: undefined }, now)).toMatch(/expiresAt is required/);
+    expect(validatePayload({ ...tx, expiresAt: now + 24 * 3600_000 + 1 }, now)).toMatch(/24 hours/);
+    expect(validatePayload({ ...tx, expiresAt: now + 24 * 3600_000 }, now)).toBeNull();
+  });
+
+  it('takes the origin from an https dapp.url only when the callback is left out', () => {
+    expect(validatePayload({ ...tx, callback: undefined }, now)).toBeNull();
+    expect(validatePayload({ ...tx, callback: undefined, dapp: { name: 'Example', url: 'http://localhost:5173/' } }, now)).toMatch(/https dapp.url/);
+    expect(validatePayload({ ...tx, method: 'sign-transaction', callback: undefined }, now)).toMatch(/callback is required/);
+  });
+
+  it('bounds the request id and the dApp name', () => {
+    expect(validatePayload({ ...payload, id: 'x'.repeat(129) }, now)).toMatch(/id/);
+    expect(validatePayload({ ...payload, dapp: { name: 'x'.repeat(65) } }, now)).toMatch(/dApp name/);
+  });
+});
+
+describe('validateSignArbitrary', () => {
+  const params = { signer: 'g1abc', data: 'Sign in\nNonce: 1', purpose: 'auth/SignIn' };
+
+  it('accepts a message with line feeds', () => {
+    expect(validateSignArbitrary(params)).toBeNull();
+  });
+
+  it.each([
+    ['an empty message', { data: '' }, /required/],
+    ['a tab', { data: 'a\tb' }, /control character/],
+    ['U+2028', { data: 'a\u2028b' }, /control character/],
+    ['an unpaired surrogate', { data: 'a\uD800b' }, /surrogate/],
+    ['more than 4096 bytes', { data: '가'.repeat(1366) }, /4096/],
+    ['an empty purpose', { purpose: '' }, /purpose/],
+    ['a purpose with a space', { purpose: 'auth SignIn' }, /purpose/],
+    ['a purpose over 64 characters', { purpose: 'a'.repeat(65) }, /purpose/],
+  ])('rejects %s', (_name, patch, error) => {
+    expect(validateSignArbitrary({ ...params, ...patch })).toMatch(error);
   });
 });

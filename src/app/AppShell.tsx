@@ -1,9 +1,10 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { NavLink, Outlet, useLocation } from 'react-router';
 
 import type { Platform } from '@/core/action';
 import { HistoryPanel } from '@/features/history/HistoryPanel';
 import { historyStore } from '@/features/history/history.store';
+import { dappRelay } from '@/features/mobile/relay/relay.service';
 import { useStore } from '@/lib/use-store';
 import { Button } from '@/ui/Button';
 import { HistoryIcon, MonitorIcon, MoonIcon, PhoneIcon, SunIcon } from '@/ui/icons';
@@ -17,6 +18,9 @@ export const AppShell = () => {
   const [historyOpen, setHistoryOpen] = useState(false);
   const theme = useStore(themeStore);
   const count = useStore(historyStore).filter(entry => entry.platform === platform).length;
+
+  // Relay answers complete history entries on any page, including after a reload.
+  useEffect(() => dappRelay.start(), []);
 
   return (
     <div className="app">

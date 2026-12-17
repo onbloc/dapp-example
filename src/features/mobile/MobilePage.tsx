@@ -14,6 +14,7 @@ import { MOBILE_ACTION_GROUPS } from './actions';
 import { handleCallback, type CallbackResult } from './mobile.service';
 import { defaultCallback, mobileSessionStore, mobileSettingsStore, type MobileSettings } from './mobile.store';
 import { RESPONSE_PARAM, validateCallback } from './protocol';
+import { RelayCard } from './relay/RelayCard';
 
 // Reads `?response=` once, records it, and strips it from the URL so a reload does not replay it.
 export const useWalletCallback = () => {
@@ -69,7 +70,7 @@ const SessionCard = () => {
       <header className="card-header">
         <div>
           <h3>Connected account</h3>
-          <p>Saved from the last successful Connect response.</p>
+          <p>Saved from the last successful Connect response, by deep link or relay.</p>
         </div>
         <Badge tone={session ? 'success' : 'neutral'}>{session ? 'connected' : 'not connected'}</Badge>
       </header>
@@ -124,7 +125,8 @@ const SettingsCard = () => {
         </div>
         <div className="field">
           <label htmlFor="expires">Expires in (min)</label>
-          <input id="expires" className="input mono" inputMode="numeric" value={settings.expiresInMinutes} placeholder="0 = no expiry" onChange={event => update({ expiresInMinutes: event.target.value })} />
+          <input id="expires" className="input mono" inputMode="numeric" value={settings.expiresInMinutes} placeholder="1-1440" onChange={event => update({ expiresInMinutes: event.target.value })} />
+          <small className="hint">Required for transaction and sign requests, at most 1440 (24 h). 0 leaves it out of Connect only.</small>
         </div>
       </div>
     </article>
@@ -137,18 +139,23 @@ export const MobilePage = () => {
   return (
     <div className="page">
       <section className="hero">
-        <Badge tone="accent">adena://request · protocol v1</Badge>
+        <Badge tone="accent">adena://request · adena://pair · protocol v1</Badge>
         <h1>Mobile app</h1>
         <p>
-          Sends requests to Adena Mobile through deep links. The wallet answers by opening the callback URL with <code>?response=</code>; pending requests are saved in
-          the history and completed when the response arrives.
+          Sends requests to Adena Mobile through deep links, or over the relay after a QR connection. A deep link answer opens the callback URL with{' '}
+          <code>?response=</code>; a relay answer comes back to this page. Pending requests are saved in the history and completed when the response arrives.
         </p>
         <Link to="/mobile/example">Quick test links →</Link>
       </section>
 
       {callback && <CallbackBanner result={callback} onDismiss={dismiss} />}
 
-      {!isMobileDevice() && <div className="notice">You are on a desktop browser. Use the QR button on a request to open it on a phone with Adena Mobile installed.</div>}
+      {!isMobileDevice() && (
+        <div className="notice">
+          You are on a desktop browser. Connect with the relay QR to send transactions to Adena Mobile and get the answers here, or use the QR button on a request to
+          open it on a phone.
+        </div>
+      )}
 
       <div className="layout">
         <GroupNav groups={MOBILE_ACTION_GROUPS} />
@@ -156,6 +163,7 @@ export const MobilePage = () => {
           <div className="grid">
             <SessionCard />
             <SettingsCard />
+            <RelayCard />
           </div>
           <ActionGroups groups={MOBILE_ACTION_GROUPS} />
         </div>

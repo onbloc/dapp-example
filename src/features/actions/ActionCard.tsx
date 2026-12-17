@@ -1,10 +1,13 @@
 import { useCallback, useMemo, useState } from 'react';
 
 import type { ActionDef, FormValues } from '@/core/action';
-import { addHistory, updateHistory, type HistoryStatus } from '@/features/history/history.store';
+import { addHistory, historyStore, updateHistory, type HistoryStatus } from '@/features/history/history.store';
 import { usePrefill } from '@/features/history/prefill.store';
 import { prepareRequest, recordRequest } from '@/features/mobile/mobile.service';
 import { mobileSettingsStore } from '@/features/mobile/mobile.store';
+import { isTransactionMethod } from '@/features/mobile/protocol';
+import { dappRelay } from '@/features/mobile/relay/relay.service';
+import { relayStore } from '@/features/mobile/relay/relay.store';
 import { stringify, toPlain, toSerializableError } from '@/lib/json';
 import { useStore } from '@/lib/use-store';
 import { Badge } from '@/ui/Badge';
@@ -12,7 +15,7 @@ import { Button } from '@/ui/Button';
 import { CodeBlock } from '@/ui/CodeBlock';
 import { CopyButton } from '@/ui/CopyButton';
 import { Field } from '@/ui/Field';
-import { ExternalIcon, PlayIcon, QrIcon } from '@/ui/icons';
+import { ExternalIcon, PhoneIcon, PlayIcon, QrIcon } from '@/ui/icons';
 
 import { QrCode } from './QrCode';
 import { TemplatePanel } from './TemplatePanel';
@@ -32,6 +35,11 @@ export const ActionCard = ({ action }: { action: ActionDef }) => {
   const [busy, setBusy] = useState(false);
   const [showQr, setShowQr] = useState(false);
   const settings = useStore(mobileSettingsStore);
+  const relaySession = useStore(relayStore).session;
+  const history = useStore(historyStore);
+  // A relay answer arrives while the page stays open; the card follows its history entry.
+  const [relayEntryId, setRelayEntryId] = useState<string | null>(null);
+  const relayEntry = relayEntryId ? history.find(entry => entry.id === relayEntryId) : undefined;
 
   usePrefill(action.id, useCallback((next: FormValues) => setValues({ ...action.defaults, ...next }), [action.defaults]));
 
@@ -43,7 +51,10 @@ export const ActionCard = ({ action }: { action: ActionDef }) => {
     });
   };
 
-  const fail = (error: unknown) => setOutcome({ status: 'failure', data: toSerializableError(error) });
+  const fail = (error: unknown) => {
+    setRelayEntryId(null);
+    setOutcome({ status: 'failure', data: toSerializableError(error) });
+  };
 
   // A deep link is rebuilt on every edit so the preview, copy and QR always match the inputs.
   const prepared = useMemo(() => {
@@ -92,6 +103,28 @@ export const ActionCard = ({ action }: { action: ActionDef }) => {
     }
   };
 
+  const sendOverRelay = async () => {
+    if (action.kind !== 'deeplink') {
+      return;
+    }
+    setBusy(true);
+    setOutcome(null);
+    try {
+      const entry = await dappRelay.send(action, values);
+      setRelayEntryId(entry.id);
+    } catch (error) {
+      setRelayEntryId(null);
+      fail(error);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const canRelay = Boolean(relaySession?.address) && prepared?.ok === true && isTransactionMethod(prepared.payload.method);
+  const shown: Outcome | null = relayEntry
+    ? { status: relayEntry.status, data: relayEntry.result ?? 'Sent over the relay. Approve it in Adena Mobile…' }
+    : outcome;
+
   return (
     <article className="card" id={`action-${action.id}`}>
       <header className="card-header">
@@ -108,6 +141,7 @@ export const ActionCard = ({ action }: { action: ActionDef }) => {
           onApply={patch => {
             setValues(prev => ({ ...prev, ...patch }));
             setOutcome(null);
+            setRelayEntryId(null);
           }}
           onError={fail}
         />
@@ -132,9 +166,14 @@ export const ActionCard = ({ action }: { action: ActionDef }) => {
           </Button>
         ) : (
           <>
-            <Button variant="primary" size="lg" icon={<ExternalIcon />} disabled={!prepared?.ok} onClick={openDeepLink}>
+            <Button variant="primary" size="lg" icon={<ExternalIcon />} disabled={!prepared?.ok} onClick={() => (setRelayEntryId(null), openDeepLink())}>
               Open in Adena
             </Button>
+            {canRelay && (
+              <Button variant="secondary" size="lg" icon={<PhoneIcon />} loading={busy} onClick={sendOverRelay}>
+                Send over relay
+              </Button>
+            )}
             {prepared?.ok && <CopyButton text={prepared.url} label="Copy link" />}
             {prepared?.ok && (
               <Button variant="ghost" size="sm" icon={<QrIcon />} aria-pressed={showQr} onClick={() => setShowQr(value => !value)}>
@@ -147,7 +186,7 @@ export const ActionCard = ({ action }: { action: ActionDef }) => {
 
       {showQr && prepared?.ok && <QrCode value={prepared.url} />}
 
-      {outcome && <CodeBlock title={outcome.status === 'pending' ? 'Pending' : outcome.status === 'success' ? 'Response' : 'Error'} code={stringify(outcome.data)} tone={outcome.status} />}
+      {shown && <CodeBlock title={shown.status === 'pending' ? 'Pending' : shown.status === 'success' ? 'Response' : 'Error'} code={stringify(shown.data)} tone={shown.status} />}
     </article>
   );
 };

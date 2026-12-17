@@ -8,6 +8,9 @@ import { handleCallback, prepareRequest, recordRequest } from './mobile.service'
 import { mobileSessionStore, mobileSettingsStore } from './mobile.store';
 import type { DeepLinkAction } from '@/core/action';
 
+import type { DappRequestPayload, TransactionParams } from './protocol';
+
+const paramsOf = (payload: DappRequestPayload) => ('params' in payload ? (payload.params as TransactionParams) : undefined);
 const action = (id: string) => MOBILE_ACTION_GROUPS.flatMap(group => group.actions).find(item => item.id === id) as DeepLinkAction;
 const encode = (value: unknown) => encodeBase64Url(JSON.stringify(value));
 
@@ -71,11 +74,11 @@ describe('mobile deep link flow', () => {
     const send = action('mobile-send');
     const base = { ...send.defaults, from: 'g1from', to: 'g1to', amount: '5', denom: 'ugnot' };
 
-    expect(prepareRequest(send, base).payload.params).toEqual({
+    expect(paramsOf(prepareRequest(send, base).payload)).toEqual({
       messages: [{ type: '/bank.MsgSend', value: { from_address: 'g1from', to_address: 'g1to', amount: '5ugnot' } }],
       memo: '',
     });
-    expect(prepareRequest(send, { ...base, gasWanted: '100000', gasFee: '1000ugnot' }).payload.params).toMatchObject({ gasWanted: '100000', gasFee: '1000ugnot' });
+    expect(paramsOf(prepareRequest(send, { ...base, gasWanted: '100000', gasFee: '1000ugnot' }).payload)).toMatchObject({ gasWanted: '100000', gasFee: '1000ugnot' });
   });
 
   it('converts a Document and overrides every signer', () => {
@@ -89,6 +92,44 @@ describe('mobile deep link flow', () => {
     const { payload } = prepareRequest(doc, { ...doc.defaults, signer: 'g1new', document });
 
     expect(payload).toMatchObject({ method: 'sign-and-broadcast', chainId: 'onyx-1', params: { memo: 'hi', gasWanted: '200000', gasFee: '2000ugnot' } });
-    expect(payload.params?.messages[0].value.caller).toBe('g1new');
+    expect(paramsOf(payload)?.messages[0].value.caller).toBe('g1new');
+  });
+
+  it('leaves the expiry out of a connect only when it is 0', () => {
+    const connect = action('mobile-connect');
+    const send = action('mobile-send');
+    const values = { ...send.defaults, from: 'g1from', to: 'g1to', amount: '1' };
+
+    expect(prepareRequest(connect, connect.defaults, { expiresInMinutes: '0' }).payload).not.toHaveProperty('expiresAt');
+    expect(() => prepareRequest(send, values, { expiresInMinutes: '0' })).toThrow(/1 to 1440/);
+    expect(() => prepareRequest(send, values, { expiresInMinutes: '1441' })).toThrow(/1 to 1440/);
+    expect(prepareRequest(send, values, { expiresInMinutes: '1440' }).payload.expiresAt).toBeLessThanOrEqual(Date.now() + 24 * 3600_000);
+  });
+
+  it('builds a sign-arbitrary request with an expiry and the https callback', () => {
+    const sign = action('mobile-sign-arbitrary');
+    const { payload } = prepareRequest(sign, { ...sign.defaults, signer: 'g1abc' });
+
+    expect(payload).toMatchObject({
+      method: 'sign-arbitrary',
+      callback: 'https://onbloc.github.io/dapp-example/mobile',
+      params: { signer: 'g1abc', data: 'Sign in to Adena dApp Example', purpose: 'auth/SignIn' },
+    });
+    expect(payload.expiresAt).toBeGreaterThan(Date.now());
+    expect(() => prepareRequest(sign, { ...sign.defaults, signer: 'g1abc', purpose: 'sign in' })).toThrow(/purpose/);
+    expect(() => prepareRequest(sign, { ...sign.defaults, signer: 'g1abc' }, { callback: '' })).toThrow(/https/);
+  });
+
+  it('refuses a callback-less broadcast when the page is not served over https', () => {
+    const send = action('mobile-send');
+    const values = { ...send.defaults, from: 'g1from', to: 'g1to', amount: '1' };
+    const location = window.location;
+
+    Object.defineProperty(window, 'location', { value: new URL('http://localhost:5173/mobile'), configurable: true });
+    try {
+      expect(() => prepareRequest(send, values, { callback: '' })).toThrow(/https dapp.url/);
+    } finally {
+      Object.defineProperty(window, 'location', { value: location, configurable: true });
+    }
   });
 });

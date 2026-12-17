@@ -16,7 +16,8 @@ const formatTime = (time: number): string =>
 
 const HistoryItem = ({ entry, onRestore }: { entry: HistoryEntry; onRestore: () => void }) => {
   const [open, setOpen] = useState(false);
-  const restorable = entry.actionId !== 'unmatched-callback';
+  // Wallet answers without a request from this page, and relay pairings, have no form to restore.
+  const restorable = entry.actionId !== 'unmatched-callback' && entry.actionId !== 'relay-connect';
 
   return (
     <li className={`history-item ${open ? 'open' : ''}`}>

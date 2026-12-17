@@ -6,7 +6,7 @@ import { parseJson } from '@/lib/json';
 
 import { mobileSessionStore } from '../mobile.store';
 import { gnotToGnsSwapTemplate } from '../templates/gnoswap-swap';
-import { assertMessages, type DappMethod, type GnoMessage, type TransactionParams } from '../protocol';
+import { assertMessages, validateSignArbitrary, type GnoMessage, type TransactionMethod, type TransactionParams } from '../protocol';
 
 const DEFAULT_NETWORK = GNO_MOBILE_NETWORKS[0];
 
@@ -47,7 +47,7 @@ const transaction = (values: FormValues, messages: GnoMessage[]) => {
   const fee = values.gasWanted.trim() && values.gasFee.trim() ? { gasWanted: values.gasWanted.trim(), gasFee: values.gasFee.trim() } : {};
   const params: TransactionParams = { messages: assertMessages(messages), memo: values.memo, ...fee };
 
-  return { method: values.mode as DappMethod, chainId: values.chainId.trim(), params };
+  return { method: values.mode as TransactionMethod, chainId: values.chainId.trim(), params };
 };
 
 const connect: DeepLinkAction = {
@@ -59,6 +59,30 @@ const connect: DeepLinkAction = {
   fields: networkFields,
   defaults: networkDefaults(DEFAULT_NETWORK),
   build: values => ({ method: 'connect', chainId: values.chainId.trim() || undefined }),
+};
+
+const signMessage: DeepLinkAction = {
+  kind: 'deeplink',
+  id: 'mobile-sign-arbitrary',
+  group: 'account',
+  title: 'Sign Message',
+  description:
+    'sign-arbitrary: signs a text message in the gno sign-data format, with the callback origin bound in. Needs a connected site, an https callback and an expiry. Not available over the relay.',
+  fields: [
+    { name: 'signer', label: 'Signer', mono: true, placeholder: 'g1...', resolver: useConnected },
+    { name: 'data', label: 'Message', type: 'textarea', hint: 'Up to 4096 UTF-8 bytes; line feeds are allowed, other control characters are not.' },
+    { name: 'purpose', label: 'Purpose', mono: true, placeholder: 'auth/SignIn', hint: '1-64 ASCII letters, digits or . _ / -' },
+  ],
+  defaults: { signer: '', data: 'Sign in to Adena dApp Example', purpose: 'auth/SignIn' },
+  build: values => {
+    required(values, 'signer', 'data', 'purpose');
+    const params = { signer: values.signer.trim(), data: values.data, purpose: values.purpose.trim() };
+    const error = validateSignArbitrary(params);
+    if (error) {
+      throw new Error(error);
+    }
+    return { method: 'sign-arbitrary', params };
+  },
 };
 
 const sendToken: DeepLinkAction = {
@@ -186,6 +210,6 @@ const rawDocument: DeepLinkAction = {
 };
 
 export const MOBILE_ACTION_GROUPS: ActionGroup[] = [
-  { id: 'account', title: 'Account', description: 'Connect first: transaction requests from an unconnected site are rejected.', actions: [connect] },
+  { id: 'account', title: 'Account', description: 'Connect first: transaction and sign requests from an unconnected site are rejected.', actions: [connect, signMessage] },
   { id: 'transaction', title: 'Transactions', actions: [sendToken, callRealm, multiMessage, rawDocument] },
 ];

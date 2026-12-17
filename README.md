@@ -25,8 +25,9 @@ npm run dev         # http://localhost:5173
 npm run dev:https   # https on the LAN, for testing callbacks from a phone
 npm test
 npm run build       # outputs dist/ (base path /dapp-example/)
-npm run deploy      # publishes dist/ to gh-pages
 ```
+
+Every push to `main` is tested, built and published to GitHub Pages by `.github/workflows/pages.yml`; pull requests are tested and built only. Run it by hand from the Actions tab (*Pages* → *Run workflow*).
 
 ## Project structure
 

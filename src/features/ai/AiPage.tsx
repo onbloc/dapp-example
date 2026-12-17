@@ -161,7 +161,7 @@ export default function AiPage() {
       <details>
         <summary>Service settings</summary>
         <p>API: <code>{serviceUrl || 'Not configured'}</code></p>
-        <p>Set <code>ONBLOC_AUTH_ORIGIN</code> on the server to the HTTPS origin of this page: <code>{location.origin}</code>. The wallet signs this origin automatically.</p>
+        <p>The wallet signs this site's origin: <code>{location.origin}</code>. The server must allow this exact origin in <code>ONBLOC_AUTH_ALLOWED_ORIGINS</code>.</p>
         <p>Threads are stored by the service. This page keeps your token in memory only. Signing out clears the local conversation, not the server thread.</p>
       </details>
     </div>

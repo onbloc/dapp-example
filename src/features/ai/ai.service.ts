@@ -38,6 +38,7 @@ async function auth(path: string, body: unknown, signal: AbortSignal) {
     redirect: 'error',
     credentials: 'omit',
   });
+  if (response.status === 403) throw new Error(`The AI service does not allow sign-in from ${window.location.origin}.`);
   if (!response.ok) throw new Error(errorMessage(response));
   const result: unknown = await response.json();
   if (!result || typeof result !== 'object') throw new Error('Invalid sign-in response.');
@@ -59,7 +60,7 @@ export async function connect(wallet: AdenaProvider, signal: AbortSignal): Promi
   }
   const { address, chainId } = unwrap(await wallet.GetAccount(), 'GetAccount');
   const challenge = await auth('challenge', { signer: address, chain_id: chainId }, signal);
-  if (challenge.origin !== origin) throw new Error(`Set ONBLOC_AUTH_ORIGIN on the AI server to ${origin} and restart it.`);
+  if (challenge.origin !== origin) throw new Error(`The sign-in challenge does not match ${origin}. No signature was requested.`);
   if (challenge.purpose !== 'auth/SignIn' || challenge.signer !== address || challenge.chain_id !== chainId ||
       typeof challenge.data !== 'string' || !challenge.data || typeof challenge.challenge_id !== 'string' || !challenge.challenge_id) {
     throw new Error('Invalid sign-in challenge for this wallet.');

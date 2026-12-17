@@ -89,7 +89,14 @@ it('stops before the challenge when the user refuses the connection', async () =
 
 it('rejects a mismatched origin before requesting a signature', async () => {
   const { wallet, signal } = setup('onyx-1', 'https://other.example');
-  await expect(connect(wallet, signal)).rejects.toThrow('ONBLOC_AUTH_ORIGIN');
+  await expect(connect(wallet, signal)).rejects.toThrow('does not match');
+  expect(wallet.SignArbitrary).not.toHaveBeenCalled();
+});
+
+it('explains a denied origin before requesting a signature', async () => {
+  const { wallet, request, signal } = setup();
+  request.mockResolvedValueOnce(new Response(null, { status: 403 }));
+  await expect(connect(wallet, signal)).rejects.toThrow(`does not allow sign-in from ${window.location.origin}`);
   expect(wallet.SignArbitrary).not.toHaveBeenCalled();
 });
 

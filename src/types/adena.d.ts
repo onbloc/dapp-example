@@ -19,6 +19,7 @@ interface AdenaCosmos {
 interface AdenaProvider {
   AddEstablish(siteName: string, chainIds?: string[]): Promise<AdenaResponse>;
   GetAccount(): Promise<AdenaResponse<{ address: string; chainId: string; publicKey?: unknown }>>;
+  SignArbitrary?(params: { signer: string; data: string; purpose: string }): Promise<AdenaResponse<{ signed: unknown; signature: unknown }>>;
   DoContract(params: { messages: unknown[]; gasFee: number; gasWanted: number; memo?: string }): Promise<AdenaResponse>;
   SwitchNetwork(chainId: string): Promise<AdenaResponse>;
   cosmos?: AdenaCosmos;

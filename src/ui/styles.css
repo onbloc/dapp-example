@@ -977,6 +977,22 @@ textarea.input {
   }
 }
 
+@media (max-width: 540px) {
+  .topbar {
+    flex-wrap: wrap;
+  }
+
+  .platform-switch {
+    order: 1;
+    width: 100%;
+  }
+
+  .platform-switch a {
+    flex: 1;
+    justify-content: center;
+  }
+}
+
 @media (max-width: 600px) {
   main {
     padding: 0 14px 32px;

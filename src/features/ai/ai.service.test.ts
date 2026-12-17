@@ -1,0 +1,86 @@
+import { afterEach, expect, it, vi } from 'vitest';
+
+import { connect, conversationText, errorMessage, SessionEnded } from './ai.service';
+
+const address = 'g1jg8mtutu9khhfwc4nxmuhcpftf0pajdhfvsqf5';
+const success = <T>(data: T) => ({ code: 0, type: '', status: 'success' as const, message: '', data });
+
+function setup(chainId = 'onyx-1', origin = window.location.origin) {
+  const account = { address, chainId };
+  const proof = { signed: {}, signature: {} };
+  const wallet = {
+    AddEstablish: async () => success({}),
+    GetAccount: async () => success(account),
+    SignArbitrary: vi.fn(async () => success(proof)),
+    DoContract: vi.fn(),
+    SwitchNetwork: vi.fn(),
+  };
+  const request = vi.fn(async (url: string, options: RequestInit) => {
+    const body = JSON.parse(String(options.body));
+    const headers = new Headers(options.headers);
+    if (url.endsWith('/auth/challenge')) {
+      expect(headers.has('authorization')).toBe(false);
+      expect(body).toEqual({ signer: address, chain_id: chainId });
+      return Response.json({ ...body, origin, data: 'login', purpose: 'auth/SignIn', challenge_id: 'challenge' });
+    }
+    if (url.endsWith('/auth/verify')) {
+      expect(body).toEqual({ proof, challenge_id: 'challenge' });
+      return Response.json({ access_token: 'test-token', token_type: 'Bearer' });
+    }
+    expect(headers.get('authorization')).toBe('Bearer test-token');
+    if (url.endsWith('/threads')) return Response.json({ thread_id: 'example' });
+    expect(url).toMatch(/\/threads\/example\/runs\/stream$/);
+    expect(body.context).toEqual({ account: address, chain_id: chainId, locale: 'ko' });
+    expect(body.assistant_id).toBe('gnoland');
+    return new Response('event: messages\ndata: [{"type":"AIMessageChunk","content":"Hello"},{}]\n\nevent: values\ndata: {"messages":[{"type":"ai","content":"Hello there"}]}\n\n', {
+      headers: { 'Content-Type': 'text/event-stream' },
+    });
+  });
+  vi.stubGlobal('fetch', request);
+  return { wallet, account, request, signal: new AbortController().signal };
+}
+
+afterEach(() => { vi.unstubAllGlobals(); });
+
+it.each(['gnoland-1', 'onyx-1'])('authenticates and streams LangGraph responses on %s', async chain => {
+  const { wallet, account, signal } = setup(chain);
+  const session = await connect(wallet, signal);
+  expect(wallet.SignArbitrary).toHaveBeenCalledWith({ signer: address, purpose: 'auth/SignIn', data: 'login' });
+  const thread = await session.client.threads.create();
+  const events = session.client.runs.stream(thread.thread_id, 'gnoland', {
+    input: { messages: [{ type: 'human', content: 'Hello' }] },
+    context: { account: session.address, chain_id: session.chainId, locale: 'ko' },
+    streamMode: ['messages-tuple', 'values'],
+  });
+  const received = [];
+  for await (const event of events) received.push(event.data);
+  expect(received).toEqual([
+    [{ type: 'AIMessageChunk', content: 'Hello' }, {}],
+    { messages: [{ type: 'ai', content: 'Hello there' }] },
+  ]);
+  account.chainId = 'other';
+  await expect(session.checkWallet()).rejects.toThrow(SessionEnded);
+  account.chainId = chain;
+  account.address = 'different';
+  await expect(session.checkWallet()).rejects.toThrow(SessionEnded);
+});
+
+it('rejects a mismatched origin before requesting a signature', async () => {
+  const { wallet, signal } = setup('onyx-1', 'https://other.example');
+  await expect(connect(wallet, signal)).rejects.toThrow('ONBLOC_AUTH_ORIGIN');
+  expect(wallet.SignArbitrary).not.toHaveBeenCalled();
+});
+
+it.each([[429, 'Request limit'], [401, 'Sign-in expired']] as const)('reports %s without retrying', async (status, message) => {
+  const { wallet, request, signal } = setup();
+  const session = await connect(wallet, signal);
+  request.mockResolvedValueOnce(new Response(null, { status }));
+  const result = await session.client.threads.create().catch(errorMessage);
+  expect(result).toContain(message);
+  expect(request).toHaveBeenCalledTimes(3);
+});
+
+it('excludes raw tool output from chat', () => {
+  expect(conversationText({ type: 'tool', tool_call_id: '1', content: 'raw result' })).toBe('');
+  expect(conversationText({ type: 'ai', content: [{ type: 'text', text: 'Final answer' }] })).toBe('Final answer');
+});

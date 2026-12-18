@@ -1,0 +1,97 @@
+import { Client, type Message } from '@langchain/langgraph-sdk';
+
+import { unwrap } from '@/features/web/adena';
+
+export const serviceUrl = (import.meta.env.VITE_AI_SERVICE_URL || (import.meta.env.DEV ? 'http://127.0.0.1:2026' : '')).replace(/\/+$/, '');
+
+export interface ChatSession {
+  client: Client;
+  address: string;
+  chainId: string;
+  checkWallet(): Promise<void>;
+}
+
+export class SessionEnded extends Error {}
+
+export function errorMessage(error: unknown): string {
+  if (error && typeof error === 'object' && 'status' in error) {
+    if (error.status === 429) return 'Request limit reached. Try again later.';
+    if (error.status === 401) return 'Sign-in expired or rejected. Connect again.';
+    return `AI service request failed (${error.status}).`;
+  }
+  return error instanceof Error ? error.message : 'Request failed. Try again.';
+}
+
+// Only render public conversation text, never tool results or reasoning blocks.
+export function conversationText(message: Message): string {
+  if (message.type !== 'human' && message.type !== 'ai') return '';
+  if (typeof message.content === 'string') return message.content;
+  return message.content.flatMap(block => block.type === 'text' && typeof block.text === 'string' ? [block.text] : []).join('\n');
+}
+
+async function auth(path: string, body: unknown, signal: AbortSignal) {
+  const response = await fetch(`${serviceUrl}/auth/${path}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+    signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]),
+    redirect: 'error',
+    credentials: 'omit',
+  });
+  if (response.status === 403) throw new Error(`The AI service does not allow sign-in from ${window.location.origin}.`);
+  if (!response.ok) throw new Error(errorMessage(response));
+  const result: unknown = await response.json();
+  if (!result || typeof result !== 'object') throw new Error('Invalid sign-in response.');
+  return result as Record<string, unknown>;
+}
+
+export async function connect(wallet: AdenaProvider, signal: AbortSignal): Promise<ChatSession> {
+  const origin = window.location.origin;
+  if (!origin.startsWith('https://')) throw new Error('Open this page over HTTPS to sign in.');
+  if (!serviceUrl) throw new Error('Set VITE_AI_SERVICE_URL before building the example.');
+  const url = new URL(serviceUrl);
+  if (url.protocol !== 'https:' && !(url.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(url.hostname))) {
+    throw new Error('Use HTTPS for the AI service outside localhost.');
+  }
+  if (!wallet.SignArbitrary) throw new Error('Update Adena to a version with SignArbitrary support.');
+  const established = await wallet.AddEstablish('Adena dApp Example');
+  if (established.status !== 'success' && established.type !== 'ALREADY_CONNECTED') {
+    throw new Error(established.message || 'Connection rejected.');
+  }
+  const { address, chainId } = unwrap(await wallet.GetAccount(), 'GetAccount');
+  const challenge = await auth('challenge', { signer: address, chain_id: chainId }, signal);
+  if (challenge.origin !== origin) throw new Error(`The sign-in challenge does not match ${origin}. No signature was requested.`);
+  if (challenge.purpose !== 'auth/SignIn' || challenge.signer !== address || challenge.chain_id !== chainId ||
+      typeof challenge.data !== 'string' || !challenge.data || typeof challenge.challenge_id !== 'string' || !challenge.challenge_id) {
+    throw new Error('Invalid sign-in challenge for this wallet.');
+  }
+  signal.throwIfAborted();
+  const proof = unwrap(await wallet.SignArbitrary({ signer: address, data: challenge.data, purpose: challenge.purpose }), 'SignArbitrary');
+  const verified = await auth('verify', { challenge_id: challenge.challenge_id, proof }, signal);
+  const token = verified.access_token;
+  if (typeof token !== 'string' || !token || verified.token_type !== 'Bearer') throw new Error('Invalid sign-in response.');
+
+  async function checkWallet() {
+    const current = await wallet.GetAccount();
+    if (current.status !== 'success' || current.data.address !== address || current.data.chainId !== chainId) {
+      throw new SessionEnded('Wallet or network changed. Connect again to start a new chat.');
+    }
+  }
+
+  await checkWallet();
+  const client = new Client({
+    apiUrl: serviceUrl,
+    apiKey: null,
+    defaultHeaders: { Authorization: `Bearer ${token}` },
+    callerOptions: {
+      maxRetries: 0,
+      fetch: (input: RequestInfo | URL, init?: RequestInit) => fetch(input, {
+        ...init,
+        redirect: 'error',
+        credentials: 'omit',
+        signal: init?.signal ? AbortSignal.any([signal, init.signal]) : signal,
+      }),
+    },
+  });
+  return { client, address, chainId, checkWallet };
+}

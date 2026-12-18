@@ -3,21 +3,27 @@ import { Link, useSearchParams } from 'react-router';
 
 import type { DeepLinkAction } from '@/core/action';
 import { msgSend } from '@/core/gno-messages';
+import { historyStore } from '@/features/history/history.store';
 import { derivePkgAddress } from '@/lib/gno-address';
+import { stringify } from '@/lib/json';
 import { isMobileDevice } from '@/lib/platform';
 import { createPersistedStore } from '@/lib/storage';
 import { useStore } from '@/lib/use-store';
 import { Badge } from '@/ui/Badge';
 import { Button } from '@/ui/Button';
+import { CodeBlock } from '@/ui/CodeBlock';
 import { CopyButton } from '@/ui/CopyButton';
-import { ExternalIcon } from '@/ui/icons';
+import { ExternalIcon, PhoneIcon } from '@/ui/icons';
 
 import { QrCode } from '../actions/QrCode';
 import { CallbackBanner, useWalletCallback } from './MobilePage';
 import { prepareRequest, recordRequest } from './mobile.service';
 import { mobileSessionStore } from './mobile.store';
 import { RESPONSE_PARAM, type GnoMessage } from './protocol';
-import { ADDRESS_PARAM, CHAIN_PARAM, isGnoAddress, QUICK_CHAINS, quickPageUrl, resolveQuickChain } from './quick-links';
+import { ADDRESS_PARAM, CHAIN_PARAM, isGnoAddress, MODE_PARAM, QUICK_CHAINS, quickPageUrl, resolveQuickChain, resolveQuickMode } from './quick-links';
+import { RelayCard } from './relay/RelayCard';
+import { dappRelay } from './relay/relay.service';
+import { relayStore } from './relay/relay.store';
 import { buildGnotToGnsSwap, GNOSWAP } from './templates/gnoswap-swap';
 
 export const QUICK_RECIPIENT = 'g1ffzxha57dh0qgv9ma5v393ur0zexfvp6lsjpae';
@@ -154,15 +160,74 @@ const StepCard = ({ action, chainId, address, returnToPage }: StepCardProps) => 
   );
 };
 
+interface RelayStepCardProps {
+  action: DeepLinkAction;
+  address: string;
+}
+
+// Relay mode: the request goes to the paired phone and its answer completes the history entry shown here.
+const RelayStepCard = ({ action, address }: RelayStepCardProps) => {
+  const history = useStore(historyStore);
+  const [entryId, setEntryId] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const entry = entryId ? history.find(item => item.id === entryId) : undefined;
+  const addressError = !address ? 'Connect with the relay QR first.' : !isGnoAddress(address) ? `${address} is not a valid g1 address.` : null;
+
+  const send = async () => {
+    setBusy(true);
+    setError(null);
+    setEntryId(null);
+    try {
+      const sent = await dappRelay.send(action, { address }, { expiresInMinutes: EXPIRES_IN_MINUTES });
+      setEntryId(sent.id);
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : String(failure));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <article className="card compact">
+      <header className="card-header">
+        <div>
+          <h3>{action.title}</h3>
+          <p>{action.description}</p>
+        </div>
+        <Badge tone={addressError ? 'neutral' : 'accent'}>{addressError ? 'not ready' : 'ready'}</Badge>
+      </header>
+      {addressError ? <p className="empty">{addressError}</p> : <p className="hint">Adena Mobile gets a push notification; approve it there.</p>}
+      {error && <p className="inline-error">{error}</p>}
+      <div className="card-actions">
+        <Button variant="primary" size="lg" icon={<PhoneIcon />} disabled={Boolean(addressError)} loading={busy} onClick={send}>
+          Send over relay
+        </Button>
+      </div>
+      {entry && (
+        <CodeBlock
+          title={entry.status === 'pending' ? 'Pending' : entry.status === 'success' ? 'Response' : 'Error'}
+          code={stringify(entry.result ?? 'Sent over the relay. Approve it in Adena Mobile…')}
+          tone={entry.status}
+        />
+      )}
+    </article>
+  );
+};
+
 export const MobileExamplePage = () => {
   const [callback, dismiss] = useWalletCallback();
   const [params, setParams] = useSearchParams();
   const session = useStore(mobileSessionStore);
   const returnToPage = useStore(returnStore);
   const [routerAddress, setRouterAddress] = useState('');
+  const relaySession = useStore(relayStore).session;
   const chainId = resolveQuickChain(params.get(CHAIN_PARAM));
+  const mode = resolveQuickMode(params.get(MODE_PARAM));
+  const relayMode = mode === 'relay';
   const addressParam = params.get(ADDRESS_PARAM);
-  const address = (addressParam ?? session?.address ?? '').trim();
+  // Relay requests are signed by the account the relay session was paired with.
+  const address = relayMode ? (relaySession?.address ?? '') : (addressParam ?? session?.address ?? '').trim();
 
   // Page settings live in the URL, so a link or QR to this page carries them.
   const setParam = (name: string, value: string, keepEmpty = false) =>
@@ -194,15 +259,20 @@ export const MobileExamplePage = () => {
   }, [callback]);
 
   const steps = useMemo(() => (routerAddress ? buildSteps(chainId, routerAddress) : []), [chainId, routerAddress]);
+  // Relay mode connects with the pairing card, so only the transaction steps remain.
+  const relaySteps = useMemo(() => steps.filter(step => step.id !== 'quick-connect'), [steps]);
 
   return (
     <div className="page">
       <section className="hero">
-        <Badge tone="accent">{chainId} · quick links</Badge>
+        <Badge tone="accent">
+          {chainId} · {relayMode ? 'relay' : 'QR'}
+        </Badge>
         <h1>Mobile Quick Test</h1>
         <p>
-          Fixed requests for testing Adena Mobile. Connect first: the send and swap links are signed by the connected account. After a broadcast, Adena shows the
-          transaction in the app. Set <code>?chain=</code> and <code>?address=</code> in the URL to open this page preconfigured.
+          Fixed requests for testing Adena Mobile. Connect first: the send and swap requests are signed by the connected account. In QR mode each request is a deep
+          link QR and Adena shows the transaction in the app after a broadcast; in relay mode a pairing QR connects once and requests are sent to the phone over the
+          relay. Set <code>?mode=relay</code>, <code>?chain=</code> and <code>?address=</code> in the URL to open this page preconfigured.
         </p>
         <Link to="/mobile">← All mobile examples</Link>
       </section>
@@ -211,9 +281,11 @@ export const MobileExamplePage = () => {
 
       {chainId === 'gnoland-1' && <div className="notice">Mainnet: steps 2 and 3 move real GNOT, and the swap has no slippage protection.</div>}
 
-      {!isMobileDevice() && (
-        <div className="notice">Scan a QR with the phone camera. A QR Connect returns to the phone, so enter the address below to build the next QR codes here.</div>
-      )}
+      {relayMode
+        ? isMobileDevice() && <div className="notice">The relay pairing QR is scanned by the phone from another screen. Open this page on a desktop browser.</div>
+        : !isMobileDevice() && (
+            <div className="notice">Scan a QR with the phone camera. A QR Connect returns to the phone, so enter the address below to build the next QR codes here.</div>
+          )}
 
       <article className="card compact">
         <header className="card-header">
@@ -221,9 +293,16 @@ export const MobileExamplePage = () => {
             <h3>Settings</h3>
             <p>Applied to every request on this page and kept in the URL.</p>
           </div>
-          <Badge tone={address ? 'success' : 'neutral'}>{address ? 'address set' : 'no address'}</Badge>
+          <Badge tone={address ? 'success' : 'neutral'}>{address ? (relayMode ? 'connected' : 'address set') : relayMode ? 'not connected' : 'no address'}</Badge>
         </header>
         <div className="fields">
+          <div className="field">
+            <label htmlFor="quick-mode">Connection</label>
+            <select id="quick-mode" className="input" value={mode} onChange={event => setParam(MODE_PARAM, event.target.value === 'relay' ? 'relay' : '')}>
+              <option value="qr">QR (deep link)</option>
+              <option value="relay">Relay (pairing QR)</option>
+            </select>
+          </div>
           <div className="field">
             <label htmlFor="quick-chain">Chain</label>
             <select id="quick-chain" className="input" value={chainId} onChange={event => setParam(CHAIN_PARAM, event.target.value)}>
@@ -234,33 +313,44 @@ export const MobileExamplePage = () => {
               ))}
             </select>
           </div>
-          <div className="field">
-            <label htmlFor="quick-address">Address</label>
-            <div className="input-group">
-              <input
-                id="quick-address"
-                className="input mono"
-                value={addressParam ?? session?.address ?? ''}
-                placeholder="g1..."
-                spellCheck={false}
-                onChange={event => setParam(ADDRESS_PARAM, event.target.value.trim(), true)}
-              />
-              <Button size="sm" variant="ghost" onClick={() => (setParam(ADDRESS_PARAM, ''), mobileSessionStore.set(null))}>
-                Clear
-              </Button>
-            </div>
-          </div>
-          <label className="check">
-            <input type="checkbox" checked={returnToPage} onChange={event => returnStore.set(event.target.checked)} />
-            Return to this page after a broadcast (off: Adena shows the transaction)
-          </label>
+          {!relayMode && (
+            <>
+              <div className="field">
+                <label htmlFor="quick-address">Address</label>
+                <div className="input-group">
+                  <input
+                    id="quick-address"
+                    className="input mono"
+                    value={addressParam ?? session?.address ?? ''}
+                    placeholder="g1..."
+                    spellCheck={false}
+                    onChange={event => setParam(ADDRESS_PARAM, event.target.value.trim(), true)}
+                  />
+                  <Button size="sm" variant="ghost" onClick={() => (setParam(ADDRESS_PARAM, ''), mobileSessionStore.set(null))}>
+                    Clear
+                  </Button>
+                </div>
+              </div>
+              <label className="check">
+                <input type="checkbox" checked={returnToPage} onChange={event => returnStore.set(event.target.checked)} />
+                Return to this page after a broadcast (off: Adena shows the transaction)
+              </label>
+            </>
+          )}
         </div>
       </article>
 
       <div className="grid">
-        {steps.map(step => (
-          <StepCard key={step.id} action={step} chainId={chainId} address={address} returnToPage={returnToPage} />
-        ))}
+        {relayMode ? (
+          <>
+            <RelayCard fixedChainId={chainId} />
+            {relaySteps.map(step => (
+              <RelayStepCard key={`${chainId}:${step.id}`} action={step} address={address} />
+            ))}
+          </>
+        ) : (
+          steps.map(step => <StepCard key={step.id} action={step} chainId={chainId} address={address} returnToPage={returnToPage} />)
+        )}
       </div>
     </div>
   );

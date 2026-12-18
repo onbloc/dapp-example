@@ -240,6 +240,16 @@ describe('relay session', () => {
     expect(historyStore.get().find(item => item.id === entry.id)).toMatchObject({ status: 'success', result: { data: { hash: 'HASH' } } });
   });
 
+  it('takes the request expiry from the overrides when given', async () => {
+    const { key, topic } = await connect();
+    const before = Date.now();
+    await service.send(send, sendValues, { expiresInMinutes: '60' });
+    const request = openRelayMessage(key, relay.unacked(topic)[0].message) as { expiresAt: number };
+
+    expect(request.expiresAt).toBeGreaterThanOrEqual(before + 60 * 60_000);
+    expect(request.expiresAt).toBeLessThan(Date.now() + 61 * 60_000);
+  });
+
   it('refuses methods the wallet does not take over the relay', async () => {
     await connect();
     const connectAction = MOBILE_ACTION_GROUPS.flatMap(group => group.actions).find(item => item.id === 'mobile-connect') as DeepLinkAction;

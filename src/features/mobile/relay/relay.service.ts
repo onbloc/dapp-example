@@ -4,7 +4,7 @@ import { createId } from '@/lib/id';
 import { readStorage, writeStorage } from '@/lib/storage';
 
 import { completeResponse, dappMetadata, requestExpiry } from '../mobile.service';
-import { mobileSettingsStore } from '../mobile.store';
+import { mobileSettingsStore, type MobileSettings } from '../mobile.store';
 import { isHttpsUrl, MAX_PAYLOAD_BYTES, parseResponse, type DappResponse } from '../protocol';
 import { RelayClient, type RelayInboundMessage } from './relay-client';
 import {
@@ -153,7 +153,7 @@ export class DappRelay {
   }
 
   // Sends a transaction request over the session; the answer completes the returned history entry.
-  async send(action: DeepLinkAction, values: FormValues): Promise<HistoryEntry> {
+  async send(action: DeepLinkAction, values: FormValues, overrides: Partial<MobileSettings> = {}): Promise<HistoryEntry> {
     const session = this.activeSession();
 
     if (!session?.address) {
@@ -166,7 +166,7 @@ export class DappRelay {
       throw new Error('Only sign-transaction and sign-and-broadcast requests go over the relay');
     }
 
-    const expiresAt = requestExpiry(body.method, mobileSettingsStore.get()) as number;
+    const expiresAt = requestExpiry(body.method, { ...mobileSettingsStore.get(), ...overrides }) as number;
     const message = { type: RelayMessageType.REQUEST, id: createId('req'), method: body.method, chainId: body.chainId, expiresAt, params: body.params };
     const key = hexToBytes(session.key);
     const sealed = sealRelayMessage(key, message);

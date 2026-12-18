@@ -25,10 +25,12 @@ const useNow = (active: boolean): number => {
 };
 
 // Desktop connection: Adena Mobile scans a pairing QR, then requests and answers travel over the relay.
-export const RelayCard = () => {
+// fixedChainId pins the chain for a page that already has its own chain setting.
+export const RelayCard = ({ fixedChainId }: { fixedChainId?: string }) => {
   const { pairing, session, error } = useStore(relayStore);
   const settings = useStore(relaySettingsStore);
-  const [chainId, setChainId] = useState('');
+  const [chosenChainId, setChosenChainId] = useState('');
+  const chainId = fixedChainId ?? chosenChainId;
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const now = useNow(Boolean(pairing));
@@ -83,17 +85,19 @@ export const RelayCard = () => {
         )
       ) : (
         <div className="fields">
-          <div className="field">
-            <label htmlFor="relay-chain">Chain ID</label>
-            <select id="relay-chain" className="input" value={chainId} onChange={event => setChainId(event.target.value)}>
-              <option value="">Any (the wallet&apos;s current network)</option>
-              {GNO_MOBILE_NETWORKS.map(network => (
-                <option key={network.chainId} value={network.chainId}>
-                  {network.label} ({network.chainId})
-                </option>
-              ))}
-            </select>
-          </div>
+          {fixedChainId === undefined && (
+            <div className="field">
+              <label htmlFor="relay-chain">Chain ID</label>
+              <select id="relay-chain" className="input" value={chainId} onChange={event => setChosenChainId(event.target.value)}>
+                <option value="">Any (the wallet&apos;s current network)</option>
+                {GNO_MOBILE_NETWORKS.map(network => (
+                  <option key={network.chainId} value={network.chainId}>
+                    {network.label} ({network.chainId})
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
           <div className="field">
             <label htmlFor="relay-url">Relay URL</label>
             <div className="input-group">

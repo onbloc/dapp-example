@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { DEFAULT_QUICK_CHAIN, isGnoAddress, QUICK_CHAINS, resolveQuickChain } from './quick-links';
+import { DEFAULT_QUICK_CHAIN, isGnoAddress, QUICK_CHAINS, resolveQuickChain, resolveQuickMode } from './quick-links';
 
 describe('quick links', () => {
   it('defaults to dev.gnoswap and accepts only the listed chains', () => {
@@ -11,6 +11,13 @@ describe('quick links', () => {
     expect(resolveQuickChain('gnoland-1')).toBe('gnoland-1');
     expect(resolveQuickChain('atomone-1')).toBe('dev.gnoswap');
     expect(resolveQuickChain(null)).toBe('dev.gnoswap');
+  });
+
+  it('defaults to the QR mode and accepts only relay as the other mode', () => {
+    expect(resolveQuickMode(null)).toBe('qr');
+    expect(resolveQuickMode('qr')).toBe('qr');
+    expect(resolveQuickMode('relay')).toBe('relay');
+    expect(resolveQuickMode('other')).toBe('qr');
   });
 
   it('checks the shape of a gno address', () => {

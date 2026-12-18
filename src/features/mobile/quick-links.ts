@@ -3,6 +3,13 @@ import { GNO_MOBILE_NETWORKS, type NetworkPreset } from '@/config/networks';
 export const QUICK_PATH = 'mobile/example';
 export const CHAIN_PARAM = 'chain';
 export const ADDRESS_PARAM = 'address';
+export const MODE_PARAM = 'mode';
+
+// qr: deep link requests shown as QR codes; relay: requests sent over a paired relay session.
+export type QuickMode = 'qr' | 'relay';
+export const DEFAULT_QUICK_MODE: QuickMode = 'qr';
+
+export const resolveQuickMode = (value: string | null): QuickMode => (value === 'relay' ? 'relay' : DEFAULT_QUICK_MODE);
 
 // GnoSwap (wugnot:GNS 0.3% pool, router and wugnot paths) is deployed on all three.
 const QUICK_CHAIN_IDS = ['dev.gnoswap', 'gnoland-1', 'onyx-1'];

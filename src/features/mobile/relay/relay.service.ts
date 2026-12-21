@@ -24,10 +24,9 @@ import { relaySettingsStore, relayStore, type RelayPairing, type RelaySession } 
 
 // Relay protocol v1 (adena-push-service docs/relay.md, packages/adena-mobile/src/relay/relay-protocol.ts).
 export const RELAY_PROTOCOL_VERSION = 1;
-// The wallet refuses a pairing QR more than 10 minutes out.
+// The wallet caps a pairing QR at 5 minutes and refuses one more than 7 minutes out, which includes 2 minutes of clock skew.
 export const PAIRING_TTL_MS = 5 * 60 * 1000;
 export const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
-const SESSION_DELETE_TTL_S = 7 * 24 * 60 * 60;
 const MIN_TTL_S = 10;
 // Messages handled in this tab; the relay resends unacked ones on every subscribe.
 const MAX_SEEN = 200;
@@ -416,9 +415,15 @@ export class DappRelay {
     completeResponse(response);
   }
 
+  // Kept on the relay for the rest of the session, so the wallet still reads it after a long time in the background.
   private async sendSessionDelete(session: RelaySession): Promise<void> {
+    if (session.expiresAt <= Date.now()) {
+      return;
+    }
+
     const body = { type: RelayMessageType.SESSION_DELETE, id: bytesToHex(randomKey()).slice(0, 32) };
-    await this.requireClient().publish(session.topic, sealRelayMessage(hexToBytes(session.key), body), SESSION_DELETE_TTL_S);
+    const ttl = Math.min(ttlUntil(session.expiresAt), SESSION_TTL_MS / 1000);
+    await this.requireClient().publish(session.topic, sealRelayMessage(hexToBytes(session.key), body), ttl);
   }
 }
 

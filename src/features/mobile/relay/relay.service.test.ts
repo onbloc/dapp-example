@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { DeepLinkAction } from '@/core/action';
 import { historyStore } from '@/features/history/history.store';
@@ -16,7 +16,7 @@ import {
   relayTopicOf,
   sealRelayMessage,
 } from './relay-crypto';
-import { DappRelay } from './relay.service';
+import { DappRelay, SESSION_TTL_MS } from './relay.service';
 import { relaySettingsStore, relayStore } from './relay.store';
 
 interface Stored {
@@ -24,6 +24,7 @@ interface Stored {
   messageId: string;
   message: string;
   sender: string;
+  ttl?: number;
 }
 
 // In-memory relay: keeps each message until a client other than its sender acks it, and resends unacked ones on subscribe.
@@ -32,8 +33,8 @@ class FakeRelay {
   sockets = new Set<FakeSocket>();
   private nextId = 0;
 
-  publish(sender: string, topic: string, message: string): string {
-    const stored = { topic, messageId: `m${this.nextId++}`, message, sender };
+  publish(sender: string, topic: string, message: string, ttl?: number): string {
+    const stored = { topic, messageId: `m${this.nextId++}`, message, sender, ttl };
     this.messages.push(stored);
     this.sockets.forEach(socket => socket.deliver(stored));
     return stored.messageId;
@@ -80,7 +81,7 @@ class FakeSocket implements RelaySocket {
       this.topics.delete(params.topic);
       reply({});
     } else if (method === 'publish') {
-      reply({ messageId: relay.publish(this.clientId, params.topic, params.message) });
+      reply({ messageId: relay.publish(this.clientId, params.topic, params.message, params.ttl) });
     } else if (method === 'ack') {
       relay.ack(this.clientId, params.topic, params.messageId);
       reply({});
@@ -123,7 +124,7 @@ class FakeWallet {
       id: proposal.id,
       response: { requestId: proposal.id, status: 'success' },
       publicKey: bytesToBase64Url(wallet.publicKey),
-      expiresAt: Date.now() + 60_000,
+      expiresAt: Date.now() + SESSION_TTL_MS,
     });
     this.publish(topic, key, { type: 'response', id: proposal.id, response: { requestId: proposal.id, status: 'success', data: { address: account, chainId: 'dev.gnoswap' } } });
     return { key, topic };
@@ -154,7 +155,10 @@ beforeEach(() => {
   service.start();
 });
 
-afterEach(() => service.stop());
+afterEach(() => {
+  service.stop();
+  vi.useRealTimers();
+});
 
 describe('relay pairing', () => {
   it('stores the session and the account after the wallet approves', async () => {
@@ -271,18 +275,51 @@ describe('relay session', () => {
   });
 
   it('tells the wallet when this page disconnects', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
     const { key, topic } = await connect();
     await service.disconnect();
 
     expect(relayStore.get().session).toBeNull();
     expect(relay.unacked(topic).map(item => (openRelayMessage(key, item.message) as { type: string }).type)).toEqual(['session_delete']);
+    expect(relay.unacked(topic)[0].ttl).toBe(7 * 24 * 60 * 60);
+  });
+
+  it('keeps the session_delete only for what is left of the session', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const { topic } = await connect();
+    vi.setSystemTime(relayStore.get().session!.expiresAt - 5_000);
+    await service.disconnect();
+
+    expect(relay.unacked(topic).map(item => item.ttl)).toEqual([10]);
+  });
+
+  it('never keeps the session_delete longer than a session lasts', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const { topic } = await connect();
+    vi.setSystemTime(Date.now() - 5_000);
+    await service.disconnect();
+
+    expect(relay.unacked(topic).map(item => item.ttl)).toEqual([7 * 24 * 60 * 60]);
+  });
+
+  it('does not tell the wallet about a session that already expired', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const { topic } = await connect();
+    vi.setSystemTime(relayStore.get().session!.expiresAt);
+    await service.disconnect();
+
+    expect(relayStore.get().session).toBeNull();
+    expect(relay.unacked(topic)).toHaveLength(0);
   });
 
   it('ends the earlier session when a new pairing replaces it', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
     const first = await connect();
+    vi.setSystemTime(Date.now() + 24 * 60 * 60 * 1000);
     const second = await connect();
 
     expect(relayStore.get().session?.topic).toBe(second.topic);
     expect(relay.unacked(first.topic).map(item => (openRelayMessage(first.key, item.message) as { type: string }).type)).toEqual(['session_delete']);
+    expect(relay.unacked(first.topic)[0].ttl).toBe(6 * 24 * 60 * 60);
   });
 });

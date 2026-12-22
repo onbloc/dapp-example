@@ -15,7 +15,7 @@ const coins = (value: unknown): value is string => typeof value === 'string' && 
 
 export function readProposal(message: unknown, wallet: { address: string; chainId: string }): Proposal | undefined {
   const tool = record(message);
-  if (tool?.type !== 'tool' || tool.name !== 'prepare_transaction' || tool.status === 'error') return;
+  if (tool?.type !== 'tool' || tool.status === 'error') return;
   const artifact = record(tool.artifact);
   if (artifact?.kind !== 'unsigned_transaction' || typeof artifact.id !== 'string' || !artifact.id ||
       artifact.chain_id !== wallet.chainId || artifact.from_address !== wallet.address ||

@@ -6,7 +6,7 @@ import { createId } from '@/lib/id';
 
 import { completeResponse, dappMetadata, requestExpiry } from '../mobile.service';
 import { mobileSettingsStore, type MobileSettings } from '../mobile.store';
-import type { DappResponse } from '../protocol';
+import { validateSignArbitrary, type DappResponse } from '../protocol';
 import { relaySettingsStore } from './relay.store';
 
 export type RelayState = MobileState & { error?: string };
@@ -29,6 +29,26 @@ const failure = (requestId: string, error: unknown): DappResponse => {
     error instanceof AdenaMobileError ? error : { code: 'RELAY_ERROR', message: error instanceof Error ? error.message : String(error), data: undefined };
 
   return { requestId, status: 'failure', error: { code, message }, ...(data ? { data } : {}) };
+};
+
+// Checks what a relay request needs. The callback is only for deep links: the answer comes back over the relay.
+export const prepareRelayRequest = (action: DeepLinkAction, values: FormValues, overrides: Partial<MobileSettings> = {}) => {
+  const body = action.build(values);
+
+  if (body.method === 'connect') {
+    throw new Error('Connect with the relay card instead');
+  }
+
+  const inputError = body.method === 'sign-arbitrary' ? validateSignArbitrary(body.params) : null;
+
+  if (inputError) {
+    throw new Error(inputError);
+  }
+
+  const now = Date.now();
+  const expiresAt = requestExpiry(body.method, { ...mobileSettingsStore.get(), ...overrides }, now) as number;
+
+  return { body, expiresAt, expiresInMs: expiresAt - now };
 };
 
 // Adena Mobile through @adena-wallet/sdk/mobile, with every connection and request kept in the history.
@@ -114,7 +134,15 @@ export class DappRelay {
 
   async disconnect(): Promise<void> {
     this.publish(undefined);
-    await this.mobile?.disconnect();
+
+    try {
+      await this.mobile?.disconnect();
+    } catch (error) {
+      // Disconnected here, but the wallet may not know yet. A connection started meanwhile keeps its own message.
+      if (this.mobile?.getState().status === 'disconnected') {
+        this.publish(error instanceof Error ? error.message : String(error));
+      }
+    }
   }
 
   // Sends a request over the session; the answer completes the returned history entry.
@@ -125,17 +153,10 @@ export class DappRelay {
       throw new Error('Connect Adena Mobile over the relay first');
     }
 
-    const body = action.build(values);
-
-    if (body.method === 'connect') {
-      throw new Error('Connect with the relay card instead');
-    }
-
+    const { body, expiresAt, expiresInMs } = prepareRelayRequest(action, values, overrides);
     const { method, params } = body;
     const chainId = 'chainId' in body ? body.chainId : undefined;
-    const now = Date.now();
-    const expiresAt = requestExpiry(method, { ...mobileSettingsStore.get(), ...overrides }, now) as number;
-    const options = { expiresInMs: expiresAt - now, ...(chainId ? { chainId } : {}) };
+    const options = { expiresInMs, ...(chainId ? { chainId } : {}) };
     const known = new Set(mobile.getState().requests.map(({ id }) => id));
     const answer: Promise<object> =
       method === 'sign-arbitrary'

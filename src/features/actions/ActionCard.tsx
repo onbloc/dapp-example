@@ -5,7 +5,7 @@ import { addHistory, historyStore, updateHistory, type HistoryStatus } from '@/f
 import { usePrefill } from '@/features/history/prefill.store';
 import { prepareRequest, recordRequest } from '@/features/mobile/mobile.service';
 import { mobileSettingsStore } from '@/features/mobile/mobile.store';
-import { dappRelay } from '@/features/mobile/relay/relay.service';
+import { dappRelay, prepareRelayRequest } from '@/features/mobile/relay/relay.service';
 import { useRelay } from '@/features/mobile/relay/use-relay';
 import { stringify, toPlain, toSerializableError } from '@/lib/json';
 import { useStore } from '@/lib/use-store';
@@ -67,6 +67,19 @@ export const ActionCard = ({ action }: { action: ActionDef }) => {
     }
   }, [action, values, settings]);
 
+  // Checked apart from the deep link, whose callback a relay request does not use.
+  const relayReady = useMemo(() => {
+    if (action.kind !== 'deeplink') {
+      return false;
+    }
+    try {
+      prepareRelayRequest(action, values);
+      return true;
+    } catch {
+      return false;
+    }
+  }, [action, values, settings]);
+
   const invoke = async () => {
     if (action.kind !== 'invoke') {
       return;
@@ -114,7 +127,7 @@ export const ActionCard = ({ action }: { action: ActionDef }) => {
     }
   };
 
-  const canRelay = relay.account !== null && prepared?.ok === true && prepared.payload.method !== 'connect';
+  const canRelay = relay.account !== null && relayReady;
   const shown: Outcome | null = relayEntry
     ? { status: relayEntry.status, data: relayEntry.result ?? 'Sent over the relay. Approve it in Adena Mobile…' }
     : outcome;

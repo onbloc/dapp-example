@@ -5,8 +5,9 @@ import type { DeepLinkAction } from '@/core/action';
 import { historyStore } from '@/features/history/history.store';
 
 import { MOBILE_ACTION_GROUPS } from '../actions';
+import { prepareRequest } from '../mobile.service';
 import { mobileSessionStore, mobileSettingsStore } from '../mobile.store';
-import { DappRelay } from './relay.service';
+import { DappRelay, prepareRelayRequest } from './relay.service';
 import { relaySettingsStore } from './relay.store';
 
 const ACCOUNT = { address: 'g1wallet', publicKey: 'cHVi', chainId: 'dev.gnoswap', expiresAt: 1 };
@@ -29,6 +30,7 @@ class FakeMobile {
   readonly calls: unknown[][] = [];
   readonly stop = vi.fn();
   readonly start = vi.fn();
+  readonly disconnect = vi.fn(async () => undefined);
   private listener: () => void = () => undefined;
 
   constructor(readonly options: AdenaMobileOptions) {}
@@ -141,6 +143,19 @@ describe('relay connection', () => {
     expect(mobileSessionStore.get()?.address).toBe('g1wallet');
   });
 
+  it('says so when the wallet could not be told about a disconnect', async () => {
+    mobiles[0].set(CONNECTED);
+    mobiles[0].disconnect.mockImplementationOnce(async () => {
+      mobiles[0].set(IDLE);
+      throw new Error('Adena could not be told yet');
+    });
+    await service.disconnect();
+    expect(service.getState()).toMatchObject({ status: 'disconnected', error: 'Adena could not be told yet' });
+
+    await service.disconnect();
+    expect(service.getState().error).toBeUndefined();
+  });
+
   it('makes a new client for another relay or dApp name', () => {
     relaySettingsStore.set({ url: 'wss://other.test' });
     expect(mobiles[0].stop).toHaveBeenCalled();
@@ -169,6 +184,21 @@ describe('relay requests', () => {
     const sign = action('mobile-sign-arbitrary');
     service.send(sign, { ...sign.defaults, signer: 'g1wallet' });
     expect(mobiles[0].calls[0]).toMatchObject(['sign-arbitrary', { signer: 'g1wallet', purpose: 'auth/SignIn' }, { expiresInMs: 600_000 }]);
+  });
+
+  it('needs no deep-link callback', () => {
+    mobileSettingsStore.set(settings => ({ ...settings, callback: '' }));
+    const sign = action('mobile-sign-arbitrary');
+    const values = { ...sign.defaults, signer: 'g1wallet' };
+    expect(() => prepareRequest(sign, values)).toThrow(/callback/i);
+    expect(prepareRelayRequest(sign, values)).toMatchObject({ body: { method: 'sign-arbitrary' }, expiresInMs: 600_000 });
+    expect(service.send(sign, values)).toMatchObject({ status: 'pending' });
+  });
+
+  it('still checks the inputs and the expiry', () => {
+    const sign = action('mobile-sign-arbitrary');
+    expect(() => prepareRelayRequest(sign, { ...sign.defaults, signer: 'g1wallet', purpose: 'not valid' })).toThrow(/purpose/);
+    expect(() => prepareRelayRequest(send, sendValues, { expiresInMinutes: '0' })).toThrow(/expiry/);
   });
 
   it('keeps the hash of a transaction whose outcome is unknown', async () => {

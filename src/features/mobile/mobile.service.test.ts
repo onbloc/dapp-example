@@ -1,11 +1,11 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { historyStore } from '@/features/history/history.store';
 import { encodeBase64Url } from '@/lib/base64url';
 
 import { MOBILE_ACTION_GROUPS } from './actions';
 import { draftRequest, forgetAccount, handleCallback, prepareRequest, recordRequest } from './mobile.service';
-import { dappSessionsStore, mobileSessionStore, mobileSettingsStore } from './mobile.store';
+import { dappSessionsStore, deleteDappSession, mobileSessionStore, mobileSettingsStore, saveDappSession } from './mobile.store';
 import type { DeepLinkAction } from '@/core/action';
 
 import type { DappRequestPayload, TransactionParams } from './protocol';
@@ -26,7 +26,14 @@ const connectAs = async (address: string, session: unknown) => {
   return { answer, result: handleCallback(answer) };
 };
 
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.restoreAllMocks();
+});
+
 beforeEach(() => {
+  // The deployed base path; vitest serves from / otherwise.
+  vi.stubEnv('BASE_URL', '/dapp-example/');
   historyStore.set([]);
   mobileSessionStore.set(null);
   dappSessionsStore.set({ g1from: SESSION, g1abc: SESSION, g1new: SESSION });
@@ -207,5 +214,110 @@ describe('dApp session', () => {
 
     expect(mobileSessionStore.get()).toBeNull();
     expect(Object.keys(dappSessionsStore.get())).toEqual(['g1other']);
+  });
+});
+
+const STORAGE_KEY = 'adena-dapp-example:mobile:dapp-sessions:v2';
+const stored = () => JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}') as Record<string, { id: string }>;
+
+describe('connect callback', () => {
+  const connect = () => action('mobile-connect');
+  const draft = (callback: string) => () => draftRequest(connect(), connect().defaults, { callback });
+
+  it.each(['https://onbloc.github.io/dapp-example/mobile', 'https://onbloc.github.io/dapp-example/mobile/example?chain=onyx-1'])('accepts %s', callback => {
+    expect(draft(callback)).not.toThrow();
+  });
+
+  it.each([
+    'https://evil.example/dapp-example/mobile',
+    'https://onbloc.github.io/other/mobile',
+    'https://onbloc.github.io/mobile',
+    'https://onbloc.github.io/dapp-example/',
+    'https://onbloc.github.io/dapp-example/mobile-x',
+    'https://onbloc.github.io/dapp-example/mobile/../../other',
+    'https://onbloc.github.io.evil.example/dapp-example/mobile',
+  ])('rejects %s', callback => {
+    expect(draft(callback)).toThrow(/Connect answer holds a session key/);
+  });
+
+  it('follows the base path', () => {
+    vi.stubEnv('BASE_URL', '/');
+    expect(draft('https://onbloc.github.io/mobile')).not.toThrow();
+    expect(draft('https://onbloc.github.io/dapp-example/mobile')).toThrow(/Connect answer/);
+  });
+
+  it('leaves the other methods their callbacks', () => {
+    const send = action('mobile-send');
+    const values = { ...send.defaults, from: 'g1from', to: 'g1to', amount: '1' };
+    expect(() => draftRequest(send, values, { callback: 'https://elsewhere.example/cb' })).not.toThrow();
+  });
+});
+
+describe('connect answers out of order', () => {
+  it('keeps the session of the newer request', async () => {
+    const connect = action('mobile-connect');
+    const launch = async (at: number) => {
+      vi.spyOn(Date, 'now').mockReturnValue(at);
+      const prepared = await prepareRequest(connect, connect.defaults);
+      recordRequest(connect, connect.defaults, prepared);
+      return (id: string) => handleCallback(encode({ requestId: prepared.payload.id, status: 'success', data: { address: 'g1from', session: { id, key: SECRET } } }));
+    };
+    dappSessionsStore.set({});
+    const older = await launch(1_000);
+    const newer = await launch(2_000);
+
+    newer('newer');
+    older('older');
+
+    expect(dappSessionsStore.get().g1from.id).toBe('newer');
+  });
+});
+
+describe('unmatched connect answer', () => {
+  const answer = (data: unknown, status = 'success') => handleCallback(encode({ requestId: 'req-phone', status, data })) as { unmatchedConnect?: boolean };
+  const connectData = (id: string) => ({ address: 'g1from', session: { id, key: SECRET } });
+
+  it('drops the session the wallet has replaced, and stores none', () => {
+    expect(answer(connectData('phone')).unmatchedConnect).toBe(true);
+
+    expect(Object.keys(dappSessionsStore.get()).sort()).toEqual(['g1abc', 'g1new']);
+    expect(stored()).not.toHaveProperty('g1from');
+  });
+
+  it('keeps the session when the answer names the stored one', () => {
+    answer(connectData(SESSION.id));
+    expect(dappSessionsStore.get()).toHaveProperty('g1from');
+  });
+
+  it.each([
+    ['another method', { address: 'g1from' }, 'success'],
+    ['a failure', connectData('phone'), 'failure'],
+    ['a malformed session', { address: 'g1from', session: 'x' }, 'success'],
+  ])('keeps the session on %s', (_name, data, status) => {
+    expect(answer(data, status).unmatchedConnect).toBeFalsy();
+    expect(dappSessionsStore.get()).toHaveProperty('g1from');
+  });
+});
+
+describe('a response with odd data', () => {
+  it.each(['text', 7, ['session'], null])('completes without it: %j', data => {
+    const result = handleCallback(encode({ requestId: 'req-odd', status: 'success', data }));
+    expect(result.response).toEqual({ requestId: 'req-odd', status: 'success' });
+  });
+});
+
+describe('session writes from a stale tab', () => {
+  // Another tab wrote, and this one has not seen the storage event.
+  const otherTabWrites = (value: unknown) => localStorage.setItem(STORAGE_KEY, JSON.stringify(value));
+
+  it('keeps the sessions of the other tab', () => {
+    dappSessionsStore.set({});
+    otherTabWrites({ g1other: SESSION });
+    saveDappSession('g1from', SESSION);
+    expect(Object.keys(stored()).sort()).toEqual(['g1from', 'g1other']);
+
+    otherTabWrites({ ...stored(), g1third: SESSION });
+    deleteDappSession('g1from');
+    expect(Object.keys(stored()).sort()).toEqual(['g1other', 'g1third']);
   });
 });

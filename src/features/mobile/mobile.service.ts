@@ -4,6 +4,7 @@ import { createId } from '@/lib/id';
 
 import {
   deleteDappSession,
+  dropReplacedSession,
   findDappSession,
   mobileSessionStore,
   mobileSettingsStore,
@@ -23,6 +24,7 @@ import {
   type DappRequestPayload,
   type DappResponse,
 } from './protocol';
+import { QUICK_PATH } from './quick-links';
 
 export interface PreparedRequest {
   payload: DappRequestPayload;
@@ -49,12 +51,27 @@ export const requestExpiry = (method: DappMethod, settings: MobileSettings, now 
   return now + minutes * 60_000;
 };
 
+// The pages that read a wallet answer (useWalletCallback), relative to the base path.
+const CALLBACK_PATHS = ['mobile', QUICK_PATH];
+
+// A connect answer carries the session key, so it may only come back to one of those pages.
+const validateConnectCallback = (callback: string): string | null => {
+  const { origin, pathname } = new URL(callback);
+  const paths = CALLBACK_PATHS.map(path => `${import.meta.env.BASE_URL}${path}`);
+
+  return origin === window.location.origin && paths.includes(pathname)
+    ? null
+    : `The Connect answer holds a session key, so its callback must be ${paths.join(' or ')} on ${window.location.origin}`;
+};
+
 // The payload with every check that needs no session.
 export const draftRequest = (action: DeepLinkAction, values: FormValues, overrides: Partial<MobileSettings> = {}): DappRequestPayload => {
   const settings = { ...mobileSettingsStore.get(), ...overrides };
   const body = action.build(values);
   const callback = settings.callback.trim();
-  const callbackError = callback || body.method !== 'sign-and-broadcast' ? validateCallback(callback) : null;
+  const callbackError =
+    (callback || body.method !== 'sign-and-broadcast' ? validateCallback(callback) : null) ??
+    (body.method === 'connect' ? validateConnectCallback(callback) : null);
 
   if (callbackError) {
     throw new Error(`${callbackError}. Update the callback URL in Settings.`);
@@ -119,6 +136,8 @@ export const recordRequest = (action: DeepLinkAction, values: FormValues, prepar
 export interface CallbackResult {
   response: DappResponse;
   entry?: HistoryEntry;
+  // A successful Connect this browser did not send: it can only be completed where it was answered.
+  unmatchedConnect?: boolean;
 }
 
 // Completes the matching history entry; a successful Connect also saves the account and its session.
@@ -157,11 +176,20 @@ export const completeResponse = (answer: DappResponse): CallbackResult => {
     // Only the first answer to a request: a replayed link must not bring back a replaced session.
     const session = pending?.status === 'pending' ? parseDappSession(answer.data?.session) : null;
     if (session) {
-      saveDappSession(address, session);
+      saveDappSession(address, session, pending?.createdAt);
     }
   }
 
-  return { response, entry: pending ? findHistoryByRequestId(response.requestId) : undefined };
+  // Only a Connect answers with a session. This one is not stored, but the wallet has replaced any
+  // earlier session of the account with it. A forged link can do no more than ask for a new Connect.
+  const replacement = !pending && status === 'success' ? parseDappSession(answer.data?.session) : null;
+  const unmatchedConnect = replacement !== null && typeof address === 'string';
+
+  if (replacement && typeof address === 'string') {
+    dropReplacedSession(address, replacement);
+  }
+
+  return { response, entry: pending ? findHistoryByRequestId(response.requestId) : undefined, ...(unmatchedConnect ? { unmatchedConnect } : {}) };
 };
 
 export const handleCallback = (encoded: string): CallbackResult => completeResponse(parseResponseParam(encoded));

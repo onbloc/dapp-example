@@ -120,9 +120,13 @@ How this example uses it:
 1. A request is saved to History as `pending` with its `id` before the page navigates to `adena://request`.
 2. The wallet opens the callback URL (the `/mobile` page by default). The page decodes `#response=`, completes the matching entry, and removes the fragment from the browser history.
 3. A successful `connect` response stores the account, which the **Use connected** buttons fill in, and its session in `localStorage`, one per account address. Connecting the account again replaces it; **Forget account** and **Clear** delete it. Without a session the page asks you to connect first.
-4. A response whose `requestId` was not sent from this browser is kept as *Unmatched* and never updates the account or a session.
+4. A response whose `requestId` was not sent from this browser is kept as *Unmatched* and never stores an account or a session. An unmatched successful `connect` also removes this browser's older session for that address, because the wallet has replaced it: open the page on the phone and tap Connect there.
 
-On desktop, the **QR** button hands a request to a phone; the response then returns to that phone's browser. A desktop browser therefore gets no session from a QR Connect, and can build only Connect links. To sign from a desktop, connect over the relay instead.
+A Connect opened from a desktop QR code or a copied link is answered on the phone, whose browser did not send it, so it cannot be completed: open this page on the phone and tap Connect there. A desktop browser gets no session this way; to sign from a desktop, connect over the relay.
+
+A `connect` callback must be this site's `/mobile` or `/mobile/example` page (under the base path), because its answer carries the session key.
+
+**Open in Adena** opens a link signed before the click and then prepares the next one, with a new request id. A link older than a minute, or past half of its time to expiry, is rebuilt first.
 
 **Expires in** applies to every request. Transaction and sign requests need 1 to 1440 minutes; `0` leaves the expiry out of Connect only.
 
@@ -164,7 +168,7 @@ These settings are URL parameters, so a link opens the page preconfigured:
 
 The old `/mobile/gnoswap` path redirects here.
 
-Steps 2 and 3 are signed by the connected account and its session, so they are built after Connect, on the same browser. Connect returns to this page. A QR Connect returns to the phone instead of the desktop, so open this page on the phone for steps 2 and 3, or use the relay.
+Steps 2 and 3 are signed by the connected account and its session, so they are built after Connect, on the same browser. Connect returns to this page. A Connect scanned from a desktop QR code is answered on the phone and cannot be completed there: open this page on the phone and tap Connect there, or use the relay.
 
 Steps 2 and 3 leave out `callback` by default, so after broadcasting Adena Mobile shows the transaction in the app. Check **Return to this page after a broadcast** to send the response back instead. Requests expire after 60 minutes, because the wallet requires `expiresAt` on transactions. Adena accepts each request id once, so every QR code is rebuilt as a new request every 5 seconds and when the page becomes visible again.
 

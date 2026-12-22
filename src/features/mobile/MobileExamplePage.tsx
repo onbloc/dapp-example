@@ -15,7 +15,7 @@ import { CodeBlock } from '@/ui/CodeBlock';
 import { CopyButton } from '@/ui/CopyButton';
 import { ExternalIcon, PhoneIcon } from '@/ui/icons';
 
-import { QrCode } from '../actions/QrCode';
+import { CONNECT_QR_CAPTION, QrCode } from '../actions/QrCode';
 import { CallbackBanner, useWalletCallback } from './MobilePage';
 import { forgetAccount, prepareRequest, recordRequest } from './mobile.service';
 import { dappSessionsStore, mobileSessionStore, mobileSettingsStore } from './mobile.store';
@@ -36,6 +36,7 @@ import { RelayCard } from './relay/RelayCard';
 import { dappRelay } from './relay/relay.service';
 import { relayStore } from './relay/relay.store';
 import { buildGnotToGnsSwap, GNOSWAP } from './templates/gnoswap-swap';
+import { useLaunchLink } from './use-launch-link';
 import { usePreparedRequest } from './use-prepared-request';
 
 export const QUICK_RECIPIENT = 'g1ffzxha57dh0qgv9ma5v393ur0zexfvp6lsjpae';
@@ -128,7 +129,6 @@ const StepCard = ({ action, chainId, address, returnToPage, linkBase }: StepCard
   const settings = useStore(mobileSettingsStore);
   const account = useStore(mobileSessionStore);
   const dappSessions = useStore(dappSessionsStore);
-  const [openError, setOpenError] = useState<string | null>(null);
   const inputError = !needsAddress
     ? null
     : !address
@@ -138,18 +138,18 @@ const StepCard = ({ action, chainId, address, returnToPage, linkBase }: StepCard
         : null;
   const build = useCallback(() => prepareRequest(action, values, overrides), [action, values, overrides]);
   // tick only forces a new request id and expiry.
-  const built = usePreparedRequest(inputError ? null : build, [build, inputError, settings, account, dappSessions], tick);
+  const inputs = [build, inputError, settings, account, dappSessions];
+  const built = usePreparedRequest(inputError ? null : build, inputs, tick);
+  const launch = useLaunchLink(inputError ? null : build, inputs);
   const prepared = inputError ? { ok: false as const, error: inputError } : (built ?? { ok: false as const, error: 'Preparing the request…' });
 
-  const open = async () => {
-    setOpenError(null);
-    try {
-      // A fresh request id per launch, so the callback matches exactly one history entry.
-      const request = await build();
+  // Synchronous up to the navigation: the link was prepared before the click.
+  const open = () => {
+    // A request id is opened once, so the callback matches exactly one history entry.
+    const request = launch.take();
+    if (request) {
       recordRequest(action, values, request);
       window.location.href = request.url;
-    } catch (error) {
-      setOpenError(error instanceof Error ? error.message : String(error));
     }
   };
 
@@ -164,11 +164,10 @@ const StepCard = ({ action, chainId, address, returnToPage, linkBase }: StepCard
       </header>
       {prepared.ok ? (
         <>
-          <QrCode value={prepared.url} />
+          <QrCode value={prepared.url} caption={needsAddress ? undefined : CONNECT_QR_CAPTION} />
           <p className="hint">A new QR every {QR_ROTATE_MS / 1000} s: Adena accepts each request once.</p>
-          {openError && <p className="inline-error">{openError}</p>}
           <div className="card-actions">
-            <Button variant="primary" size="lg" icon={<ExternalIcon />} onClick={open}>
+            <Button variant="primary" size="lg" icon={<ExternalIcon />} disabled={!launch.ready} onClick={open}>
               Open in Adena
             </Button>
             <CopyButton text={prepared.url} label="Copy link" />
@@ -305,8 +304,8 @@ export const MobileExamplePage = () => {
         ? isMobileDevice() && <div className="notice">The relay pairing QR is scanned by the phone from another screen. Open this page on a desktop browser.</div>
         : !isMobileDevice() && (
             <div className="notice">
-              Scan the Connect QR with the phone camera. Its answer returns to the phone, so the session for steps 2 and 3 never reaches this browser: open this page on
-              the phone, or use the relay.
+              To use deep links, open this page on the phone and tap Connect there: a Connect scanned from this screen is answered on the phone, which cannot complete it.
+              From this computer, use the relay.
             </div>
           )}
 

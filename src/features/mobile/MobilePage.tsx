@@ -26,16 +26,18 @@ export const useWalletCallback = () => {
   const handled = useRef<string | null>(null);
 
   useEffect(() => {
-    if (!encoded || handled.current === encoded) {
+    if (!encoded) {
       return;
     }
-    handled.current = encoded;
-    try {
-      setResult(handleCallback(encoded));
-    } catch (error) {
-      setResult({ error: error instanceof Error ? error.message : String(error) });
+    if (handled.current !== encoded) {
+      handled.current = encoded;
+      try {
+        setResult(handleCallback(encoded));
+      } catch (error) {
+        setResult({ error: error instanceof Error ? error.message : String(error) });
+      }
     }
-    // history.replaceState through the router, so its location drops the fragment too.
+    // Removed every time, also when the same answer is opened again. history.replaceState through the router, so its location drops the fragment too.
     navigate({ pathname, search }, { replace: true });
   }, [encoded, pathname, search, navigate]);
 
@@ -53,7 +55,12 @@ export const CallbackBanner = ({ result, onDismiss }: { result: CallbackResult |
         <Button variant="ghost" size="sm" icon={<CloseIcon />} onClick={onDismiss} aria-label="Dismiss" />
       </div>
       {'error' in result ? <p>{result.error}</p> : <CodeBlock title="Wallet response" code={stringify(result.response)} tone={result.response.status} />}
-      {'response' in result && !result.entry && <p className="hint">This response does not match a request sent from this browser.</p>}
+      {'response' in result && !result.entry && (
+        <p className="hint">
+          This response does not match a request sent from this browser.
+          {result.unmatchedConnect && ' The Connect was not completed: open this page on the phone and tap Connect there.'}
+        </p>
+      )}
     </div>
   );
 };
@@ -104,7 +111,7 @@ const SettingsCard = () => {
       <header className="card-header">
         <div>
           <h3>Request settings</h3>
-          <p>Applied to every deep link. The wallet sends its response to the callback URL.</p>
+          <p>Applied to every deep link. The wallet sends its response to the callback URL; Connect accepts only this site&apos;s mobile pages.</p>
         </div>
       </header>
       <div className="fields">
@@ -161,8 +168,8 @@ export const MobilePage = () => {
 
       {!isMobileDevice() && (
         <div className="notice">
-          You are on a desktop browser. Connect with the relay QR to send transactions to Adena Mobile and get the answers here, or use the QR button on a request to
-          open it on a phone.
+          You are on a desktop browser. Connect with the relay QR to send transactions to Adena Mobile and get the answers here. To use deep links, open this page on the
+          phone and tap Connect there.
         </div>
       )}
 

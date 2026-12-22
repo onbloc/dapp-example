@@ -101,6 +101,8 @@ export const payloadSigner = (payload: DappRequestPayload): string | undefined =
     .find((entry): entry is [string, string] => isSignerField(entry[0]) && typeof entry[1] === 'string')?.[1];
 };
 
+export class MissingSessionError extends Error {}
+
 export const buildRequestUrl = async (
   payload: DappRequestPayload,
   { base = 'app', session }: { base?: LinkBase; session?: DappSession | null } = {},
@@ -117,7 +119,7 @@ export const buildRequestUrl = async (
     return url;
   }
   if (!session) {
-    throw new Error('Connect first: this browser has no wallet session for the signing account');
+    throw new MissingSessionError('Connect first: this browser has no wallet session for the signing account');
   }
   return `${url}&session=${session.id}&mac=${await computeMac(session.key, encoded)}`;
 };
@@ -205,7 +207,9 @@ export const parseResponse = (value: unknown): DappResponse => {
     throw new Error('Malformed wallet response');
   }
 
-  return response;
+  // `data` is read by key, so anything but an object is left out.
+  const { data, ...rest } = response;
+  return data !== null && typeof data === 'object' && !Array.isArray(data) ? response : rest;
 };
 
 export const assertMessages = (messages: unknown): GnoMessage[] => {

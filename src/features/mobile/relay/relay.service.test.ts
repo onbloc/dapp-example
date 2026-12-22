@@ -284,13 +284,13 @@ describe('relay session', () => {
     expect(relay.unacked(topic)[0].ttl).toBe(7 * 24 * 60 * 60);
   });
 
-  it('keeps the session_delete only for what is left of the session', async () => {
+  it('keeps the session_delete for what is left of the session plus the clock skew', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     const { topic } = await connect();
     vi.setSystemTime(relayStore.get().session!.expiresAt - 5_000);
     await service.disconnect();
 
-    expect(relay.unacked(topic).map(item => item.ttl)).toEqual([10]);
+    expect(relay.unacked(topic).map(item => item.ttl)).toEqual([125]);
   });
 
   it('never keeps the session_delete longer than a session lasts', async () => {
@@ -320,6 +320,6 @@ describe('relay session', () => {
 
     expect(relayStore.get().session?.topic).toBe(second.topic);
     expect(relay.unacked(first.topic).map(item => (openRelayMessage(first.key, item.message) as { type: string }).type)).toEqual(['session_delete']);
-    expect(relay.unacked(first.topic)[0].ttl).toBe(6 * 24 * 60 * 60);
+    expect(relay.unacked(first.topic)[0].ttl).toBe(6 * 24 * 60 * 60 + 120);
   });
 });

@@ -290,7 +290,7 @@ describe('relay session', () => {
     vi.setSystemTime(relayStore.get().session!.expiresAt - 5_000);
     await service.disconnect();
 
-    expect(relay.unacked(topic).map(item => item.ttl)).toEqual([125]);
+    expect(relay.unacked(topic).map(item => item.ttl)).toEqual([305]);
   });
 
   it('never keeps the session_delete longer than a session lasts', async () => {
@@ -320,6 +320,6 @@ describe('relay session', () => {
 
     expect(relayStore.get().session?.topic).toBe(second.topic);
     expect(relay.unacked(first.topic).map(item => (openRelayMessage(first.key, item.message) as { type: string }).type)).toEqual(['session_delete']);
-    expect(relay.unacked(first.topic)[0].ttl).toBe(6 * 24 * 60 * 60 + 120);
+    expect(relay.unacked(first.topic)[0].ttl).toBe(6 * 24 * 60 * 60 + 300);
   });
 });

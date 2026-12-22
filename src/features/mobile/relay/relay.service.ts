@@ -24,12 +24,12 @@ import { relaySettingsStore, relayStore, type RelayPairing, type RelaySession } 
 
 // Relay protocol v1 (adena-push-service docs/relay.md, packages/adena-mobile/src/relay/relay-protocol.ts).
 export const RELAY_PROTOCOL_VERSION = 1;
-// The wallet caps a pairing QR at 5 minutes and refuses one more than 7 minutes out, which includes 2 minutes of clock skew.
+// The wallet caps a pairing QR at 5 minutes and refuses one more than 10 minutes out, which includes 5 minutes of clock skew.
 export const PAIRING_TTL_MS = 5 * 60 * 1000;
 export const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const MIN_TTL_S = 10;
 // How far apart the clocks of this page and the wallet may be.
-const CLOCK_SKEW_MS = 2 * 60 * 1000;
+const CLOCK_SKEW_MS = 5 * 60 * 1000;
 // Messages handled in this tab; the relay resends unacked ones on every subscribe.
 const MAX_SEEN = 200;
 

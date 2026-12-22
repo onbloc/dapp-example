@@ -2,11 +2,21 @@ import type { DeepLinkAction, FormValues } from '@/core/action';
 import { addHistory, findHistoryByRequestId, updateHistory, type HistoryEntry } from '@/features/history/history.store';
 import { createId } from '@/lib/id';
 
-import { mobileSessionStore, mobileSettingsStore, type MobileSettings } from './mobile.store';
+import {
+  deleteDappSession,
+  findDappSession,
+  mobileSessionStore,
+  mobileSettingsStore,
+  saveDappSession,
+  type MobileSettings,
+} from './mobile.store';
 import {
   buildRequestUrl,
   MAX_REQUEST_TTL_MS,
+  parseDappSession,
   parseResponseParam,
+  payloadSigner,
+  PROTOCOL_VERSION,
   validateCallback,
   validatePayload,
   type DappMethod,
@@ -39,7 +49,8 @@ export const requestExpiry = (method: DappMethod, settings: MobileSettings, now 
   return now + minutes * 60_000;
 };
 
-export const prepareRequest = (action: DeepLinkAction, values: FormValues, overrides: Partial<MobileSettings> = {}): PreparedRequest => {
+// The payload with every check that needs no session.
+export const draftRequest = (action: DeepLinkAction, values: FormValues, overrides: Partial<MobileSettings> = {}): DappRequestPayload => {
   const settings = { ...mobileSettingsStore.get(), ...overrides };
   const body = action.build(values);
   const callback = settings.callback.trim();
@@ -52,7 +63,7 @@ export const prepareRequest = (action: DeepLinkAction, values: FormValues, overr
   const now = Date.now();
   const expiresAt = requestExpiry(body.method, settings, now);
   const payload: DappRequestPayload = {
-    version: 1,
+    version: PROTOCOL_VERSION,
     id: createId('req'),
     ...(callback ? { callback } : {}),
     dapp: dappMetadata(settings),
@@ -65,7 +76,32 @@ export const prepareRequest = (action: DeepLinkAction, values: FormValues, overr
     throw new Error(payloadError);
   }
 
-  return { payload, url: buildRequestUrl(payload) };
+  return payload;
+};
+
+export const prepareRequest = async (action: DeepLinkAction, values: FormValues, overrides: Partial<MobileSettings> = {}): Promise<PreparedRequest> => {
+  const payload = draftRequest(action, values, overrides);
+  const base = overrides.linkBase ?? mobileSettingsStore.get().linkBase;
+  const session = findDappSession(payloadSigner(payload) ?? mobileSessionStore.get()?.address);
+
+  return { payload, url: await buildRequestUrl(payload, { base, session }) };
+};
+
+// Drops the saved account and its deep link session.
+export const forgetAccount = (...addresses: (string | undefined)[]): void => {
+  const connected = mobileSessionStore.get()?.address;
+
+  [...addresses, connected].forEach(address => address && deleteDappSession(address));
+  mobileSessionStore.set(null);
+};
+
+// The session key never reaches the history or the page.
+const withoutSessionKey = (response: DappResponse): DappResponse => {
+  if (!response.data || !('session' in response.data)) {
+    return response;
+  }
+  const { session: _secret, ...data } = response.data;
+  return { ...response, data };
 };
 
 // Records the request before leaving the page so the callback can be matched when the wallet returns.
@@ -85,8 +121,9 @@ export interface CallbackResult {
   entry?: HistoryEntry;
 }
 
-// Completes the matching history entry; a successful Connect also saves the account.
-export const completeResponse = (response: DappResponse): CallbackResult => {
+// Completes the matching history entry; a successful Connect also saves the account and its session.
+export const completeResponse = (answer: DappResponse): CallbackResult => {
+  const response = withoutSessionKey(answer);
   const pending = findHistoryByRequestId(response.requestId);
   const status = response.status;
 
@@ -116,6 +153,12 @@ export const completeResponse = (response: DappResponse): CallbackResult => {
       chainId: typeof response.data?.chainId === 'string' ? response.data.chainId : request.chainId,
       connectedAt: Date.now(),
     });
+
+    // Only the first answer to a request: a replayed link must not bring back a replaced session.
+    const session = pending?.status === 'pending' ? parseDappSession(answer.data?.session) : null;
+    if (session) {
+      saveDappSession(address, session);
+    }
   }
 
   return { response, entry: pending ? findHistoryByRequestId(response.requestId) : undefined };

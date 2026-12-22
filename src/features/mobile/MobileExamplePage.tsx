@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router';
 
 import type { DeepLinkAction } from '@/core/action';
@@ -17,14 +17,26 @@ import { ExternalIcon, PhoneIcon } from '@/ui/icons';
 
 import { QrCode } from '../actions/QrCode';
 import { CallbackBanner, useWalletCallback } from './MobilePage';
-import { prepareRequest, recordRequest } from './mobile.service';
-import { mobileSessionStore } from './mobile.store';
-import { RESPONSE_PARAM, type GnoMessage } from './protocol';
-import { ADDRESS_PARAM, CHAIN_PARAM, isGnoAddress, MODE_PARAM, QUICK_CHAINS, quickPageUrl, resolveQuickChain, resolveQuickMode } from './quick-links';
+import { forgetAccount, prepareRequest, recordRequest } from './mobile.service';
+import { dappSessionsStore, mobileSessionStore, mobileSettingsStore } from './mobile.store';
+import type { GnoMessage, LinkBase } from './protocol';
+import {
+  ADDRESS_PARAM,
+  CHAIN_PARAM,
+  isGnoAddress,
+  LINK_PARAM,
+  MODE_PARAM,
+  QUICK_CHAINS,
+  quickPageUrl,
+  resolveLinkBase,
+  resolveQuickChain,
+  resolveQuickMode,
+} from './quick-links';
 import { RelayCard } from './relay/RelayCard';
 import { dappRelay } from './relay/relay.service';
 import { relayStore } from './relay/relay.store';
 import { buildGnotToGnsSwap, GNOSWAP } from './templates/gnoswap-swap';
+import { usePreparedRequest } from './use-prepared-request';
 
 export const QUICK_RECIPIENT = 'g1ffzxha57dh0qgv9ma5v393ur0zexfvp6lsjpae';
 const ONE_GNOT_UGNOT = '1000000';
@@ -98,39 +110,47 @@ interface StepCardProps {
   chainId: string;
   address: string;
   returnToPage: boolean;
+  linkBase: LinkBase;
 }
 
-const StepCard = ({ action, chainId, address, returnToPage }: StepCardProps) => {
+const StepCard = ({ action, chainId, address, returnToPage, linkBase }: StepCardProps) => {
   const needsAddress = action.id !== 'quick-connect';
   const values = useMemo(() => ({ address }), [address]);
   const overrides = useMemo(() => {
     // Connect returns the address; a broadcast returns here only when asked to.
-    const callback = !needsAddress ? quickPageUrl({ [CHAIN_PARAM]: chainId }) : returnToPage ? quickPageUrl({ [CHAIN_PARAM]: chainId, [ADDRESS_PARAM]: address }) : '';
-    return { callback, expiresInMinutes: EXPIRES_IN_MINUTES };
-  }, [needsAddress, returnToPage, chainId, address]);
+    const page = { [CHAIN_PARAM]: chainId, [LINK_PARAM]: linkBase === 'https' ? linkBase : '' };
+    const callback = !needsAddress ? quickPageUrl(page) : returnToPage ? quickPageUrl({ ...page, [ADDRESS_PARAM]: address }) : '';
+    return { callback, expiresInMinutes: EXPIRES_IN_MINUTES, linkBase };
+  }, [needsAddress, returnToPage, chainId, address, linkBase]);
 
   const tick = useRotation();
 
-  const prepared = useMemo(() => {
-    if (needsAddress && !address) {
-      return { ok: false as const, error: 'Connect first, or enter the account address above.' };
-    }
-    if (needsAddress && !isGnoAddress(address)) {
-      return { ok: false as const, error: `${address} is not a valid g1 address.` };
-    }
-    try {
-      return { ok: true as const, ...prepareRequest(action, values, overrides) };
-    } catch (error) {
-      return { ok: false as const, error: error instanceof Error ? error.message : String(error) };
-    }
-    // tick only forces a new request id and expiry.
-  }, [action, values, overrides, needsAddress, address, tick]);
+  const settings = useStore(mobileSettingsStore);
+  const account = useStore(mobileSessionStore);
+  const dappSessions = useStore(dappSessionsStore);
+  const [openError, setOpenError] = useState<string | null>(null);
+  const inputError = !needsAddress
+    ? null
+    : !address
+      ? 'Connect first, or enter the account address above.'
+      : !isGnoAddress(address)
+        ? `${address} is not a valid g1 address.`
+        : null;
+  const build = useCallback(() => prepareRequest(action, values, overrides), [action, values, overrides]);
+  // tick only forces a new request id and expiry.
+  const built = usePreparedRequest(inputError ? null : build, [build, inputError, settings, account, dappSessions], tick);
+  const prepared = inputError ? { ok: false as const, error: inputError } : (built ?? { ok: false as const, error: 'Preparing the request…' });
 
-  const open = () => {
-    // A fresh request id per launch, so the callback matches exactly one history entry.
-    const request = prepareRequest(action, values, overrides);
-    recordRequest(action, values, request);
-    window.location.href = request.url;
+  const open = async () => {
+    setOpenError(null);
+    try {
+      // A fresh request id per launch, so the callback matches exactly one history entry.
+      const request = await build();
+      recordRequest(action, values, request);
+      window.location.href = request.url;
+    } catch (error) {
+      setOpenError(error instanceof Error ? error.message : String(error));
+    }
   };
 
   return (
@@ -146,6 +166,7 @@ const StepCard = ({ action, chainId, address, returnToPage }: StepCardProps) => 
         <>
           <QrCode value={prepared.url} />
           <p className="hint">A new QR every {QR_ROTATE_MS / 1000} s: Adena accepts each request once.</p>
+          {openError && <p className="inline-error">{openError}</p>}
           <div className="card-actions">
             <Button variant="primary" size="lg" icon={<ExternalIcon />} onClick={open}>
               Open in Adena
@@ -224,6 +245,7 @@ export const MobileExamplePage = () => {
   const relaySession = useStore(relayStore).session;
   const chainId = resolveQuickChain(params.get(CHAIN_PARAM));
   const mode = resolveQuickMode(params.get(MODE_PARAM));
+  const linkBase = resolveLinkBase(params.get(LINK_PARAM));
   const relayMode = mode === 'relay';
   const addressParam = params.get(ADDRESS_PARAM);
   // Relay requests are signed by the account the relay session was paired with.
@@ -233,8 +255,6 @@ export const MobileExamplePage = () => {
   const setParam = (name: string, value: string, keepEmpty = false) =>
     setParams(
       prev => {
-        // Can run before the stripped ?response= reaches prev; never put it back.
-        prev.delete(RESPONSE_PARAM);
         if (value || keepEmpty) {
           prev.set(name, value);
         } else {
@@ -270,9 +290,9 @@ export const MobileExamplePage = () => {
         </Badge>
         <h1>Mobile Quick Test</h1>
         <p>
-          Fixed requests for testing Adena Mobile. Connect first: the send and swap requests are signed by the connected account. In QR mode each request is a deep
+          Fixed requests for testing Adena Mobile. Connect first: the send and swap requests are signed by the connected account and its session. In QR mode each request is a deep
           link QR and Adena shows the transaction in the app after a broadcast; in relay mode a pairing QR connects once and requests are sent to the phone over the
-          relay. Set <code>?mode=relay</code>, <code>?chain=</code> and <code>?address=</code> in the URL to open this page preconfigured.
+          relay. Set <code>?mode=relay</code>, <code>?chain=</code>, <code>?address=</code> and <code>?link=https</code> in the URL to open this page preconfigured.
         </p>
         <Link to="/mobile">← All mobile examples</Link>
       </section>
@@ -284,7 +304,10 @@ export const MobileExamplePage = () => {
       {relayMode
         ? isMobileDevice() && <div className="notice">The relay pairing QR is scanned by the phone from another screen. Open this page on a desktop browser.</div>
         : !isMobileDevice() && (
-            <div className="notice">Scan a QR with the phone camera. A QR Connect returns to the phone, so enter the address below to build the next QR codes here.</div>
+            <div className="notice">
+              Scan the Connect QR with the phone camera. Its answer returns to the phone, so the session for steps 2 and 3 never reaches this browser: open this page on
+              the phone, or use the relay.
+            </div>
           )}
 
       <article className="card compact">
@@ -326,10 +349,18 @@ export const MobileExamplePage = () => {
                     spellCheck={false}
                     onChange={event => setParam(ADDRESS_PARAM, event.target.value.trim(), true)}
                   />
-                  <Button size="sm" variant="ghost" onClick={() => (setParam(ADDRESS_PARAM, ''), mobileSessionStore.set(null))}>
+                  <Button size="sm" variant="ghost" onClick={() => (setParam(ADDRESS_PARAM, ''), forgetAccount(address))}>
                     Clear
                   </Button>
                 </div>
+              </div>
+              <div className="field">
+                <label htmlFor="quick-link">Link base</label>
+                <select id="quick-link" className="input" value={linkBase} onChange={event => setParam(LINK_PARAM, event.target.value === 'https' ? 'https' : '')}>
+                  <option value="app">adena://request</option>
+                  <option value="https">https://adena.app/request</option>
+                </select>
+                {linkBase === 'https' && <small className="hint">Opens Adena only once adena.app hosts its app-link files. Otherwise the browser loads adena.app with the request in the URL.</small>}
               </div>
               <label className="check">
                 <input type="checkbox" checked={returnToPage} onChange={event => returnStore.set(event.target.checked)} />
@@ -349,7 +380,7 @@ export const MobileExamplePage = () => {
             ))}
           </>
         ) : (
-          steps.map(step => <StepCard key={step.id} action={step} chainId={chainId} address={address} returnToPage={returnToPage} />)
+          steps.map(step => <StepCard key={step.id} action={step} chainId={chainId} address={address} returnToPage={returnToPage} linkBase={linkBase} />)
         )}
       </div>
     </div>

@@ -3,11 +3,12 @@ import { useCallback, useMemo, useState } from 'react';
 import type { ActionDef, FormValues } from '@/core/action';
 import { addHistory, historyStore, updateHistory, type HistoryStatus } from '@/features/history/history.store';
 import { usePrefill } from '@/features/history/prefill.store';
-import { prepareRequest, recordRequest } from '@/features/mobile/mobile.service';
-import { mobileSettingsStore } from '@/features/mobile/mobile.store';
+import { draftRequest, prepareRequest, recordRequest } from '@/features/mobile/mobile.service';
+import { dappSessionsStore, mobileSessionStore, mobileSettingsStore } from '@/features/mobile/mobile.store';
 import { isTransactionMethod } from '@/features/mobile/protocol';
 import { dappRelay } from '@/features/mobile/relay/relay.service';
 import { relayStore } from '@/features/mobile/relay/relay.store';
+import { usePreparedRequest } from '@/features/mobile/use-prepared-request';
 import { stringify, toPlain, toSerializableError } from '@/lib/json';
 import { useStore } from '@/lib/use-store';
 import { Badge } from '@/ui/Badge';
@@ -35,6 +36,8 @@ export const ActionCard = ({ action }: { action: ActionDef }) => {
   const [busy, setBusy] = useState(false);
   const [showQr, setShowQr] = useState(false);
   const settings = useStore(mobileSettingsStore);
+  const account = useStore(mobileSessionStore);
+  const dappSessions = useStore(dappSessionsStore);
   const relaySession = useStore(relayStore).session;
   const history = useStore(historyStore);
   // A relay answer arrives while the page stays open; the card follows its history entry.
@@ -57,16 +60,24 @@ export const ActionCard = ({ action }: { action: ActionDef }) => {
   };
 
   // A deep link is rebuilt on every edit so the preview, copy and QR always match the inputs.
-  const prepared = useMemo(() => {
+  const draft = useMemo(() => {
     if (action.kind !== 'deeplink') {
       return null;
     }
     try {
-      return { ok: true as const, ...prepareRequest(action, values) };
+      return { ok: true as const, payload: draftRequest(action, values) };
     } catch (error) {
       return { ok: false as const, error: error instanceof Error ? error.message : String(error) };
     }
   }, [action, values, settings]);
+  // The link also needs the session of the signing account.
+  const prepared = usePreparedRequest(action.kind === 'deeplink' && draft?.ok ? () => prepareRequest(action, values) : null, [
+    action,
+    values,
+    settings,
+    account,
+    dappSessions,
+  ]);
 
   const invoke = async () => {
     if (action.kind !== 'invoke') {
@@ -88,13 +99,13 @@ export const ActionCard = ({ action }: { action: ActionDef }) => {
     }
   };
 
-  const openDeepLink = () => {
+  const openDeepLink = async () => {
     if (action.kind !== 'deeplink') {
       return;
     }
     try {
       // A fresh request id per launch, so a callback matches exactly one history entry.
-      const request = prepareRequest(action, values);
+      const request = await prepareRequest(action, values);
       recordRequest(action, values, request);
       setOutcome({ status: 'pending', data: 'Waiting for the wallet to call back…' });
       window.location.href = request.url;
@@ -120,7 +131,8 @@ export const ActionCard = ({ action }: { action: ActionDef }) => {
     }
   };
 
-  const canRelay = Boolean(relaySession?.address) && prepared?.ok === true && isTransactionMethod(prepared.payload.method);
+  // The relay needs no deep link session.
+  const canRelay = Boolean(relaySession?.address) && draft?.ok === true && isTransactionMethod(draft.payload.method);
   const shown: Outcome | null = relayEntry
     ? { status: relayEntry.status, data: relayEntry.result ?? 'Sent over the relay. Approve it in Adena Mobile…' }
     : outcome;
@@ -157,7 +169,8 @@ export const ActionCard = ({ action }: { action: ActionDef }) => {
 
       {action.kind === 'invoke' && action.preview && <CodeBlock title="Request" code={safePreview(() => action.preview!(values))} />}
 
-      {prepared && (prepared.ok ? <CodeBlock title="Payload" code={stringify(prepared.payload)} /> : <p className="inline-error">{prepared.error}</p>)}
+      {draft && (draft.ok ? <CodeBlock title="Payload" code={stringify(prepared?.ok ? prepared.payload : draft.payload)} /> : <p className="inline-error">{draft.error}</p>)}
+      {draft?.ok && prepared && !prepared.ok && <p className="inline-error">{prepared.error}</p>}
 
       <div className="card-actions">
         {action.kind === 'invoke' ? (

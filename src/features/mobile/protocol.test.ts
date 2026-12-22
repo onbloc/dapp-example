@@ -1,11 +1,36 @@
+import { createHmac } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 
 import { decodeBase64Url, encodeBase64Url } from '@/lib/base64url';
 
-import { assertMessages, buildRequestUrl, parseResponseParam, validateCallback, validatePayload, validateSignArbitrary, type DappRequestPayload } from './protocol';
+import {
+  assertMessages,
+  buildRequestUrl,
+  parseDappSession,
+  parseResponseParam,
+  readResponseFragment,
+  validateCallback,
+  validatePayload,
+  validateSignArbitrary,
+  type DappRequestPayload,
+} from './protocol';
+
+const KEY_BYTES = Buffer.from(Array.from({ length: 32 }, (_, index) => 255 - index));
+const session = { id: 'sess_-1', key: KEY_BYTES.toString('base64url') };
+const macOf = (value: string) => createHmac('sha256', KEY_BYTES).update(value, 'utf8').digest('base64url');
+
+const signed: DappRequestPayload = {
+  version: 2,
+  id: 'req-9',
+  method: 'sign-and-broadcast',
+  dapp: { name: 'Example 테스트' },
+  chainId: 'gnoland-1',
+  expiresAt: 1_000,
+  params: { messages: [{ type: '/bank.MsgSend', value: {} }] },
+};
 
 const payload: DappRequestPayload = {
-  version: 1,
+  version: 2,
   id: 'req-1',
   method: 'connect',
   callback: 'https://onbloc.github.io/dapp-example/mobile',
@@ -22,26 +47,67 @@ describe('base64url', () => {
 });
 
 describe('buildRequestUrl', () => {
-  it('encodes the payload into an adena://request link', () => {
-    const url = buildRequestUrl(payload);
+  const payloadParam = (url: string) => url.split('payload=')[1].split('&')[0];
+
+  it('encodes the payload into an adena://request link without a session for connect', async () => {
+    const url = await buildRequestUrl(payload, { session });
     expect(url.startsWith('adena://request?payload=')).toBe(true);
-    const encoded = decodeURIComponent(url.split('payload=')[1]);
-    expect(JSON.parse(decodeBase64Url(encoded))).toEqual(payload);
+    expect(url).not.toMatch(/&session=|&mac=/);
+    expect(JSON.parse(decodeBase64Url(payloadParam(url)))).toEqual(payload);
   });
 
-  it('rejects payloads above the wallet limit', () => {
-    expect(() => buildRequestUrl({ ...payload, dapp: { name: 'x'.repeat(70_000) } })).toThrow(/accepts up to/);
+  it.each([
+    ['app', 'adena://request?payload='],
+    ['https', 'https://adena.app/request?payload='],
+  ] as const)('signs a request on the %s base', async (base, prefix) => {
+    const url = await buildRequestUrl(signed, { base, session });
+    expect(url.startsWith(prefix)).toBe(true);
+    const value = new URL(url).searchParams.get('payload')!;
+    expect(url).toBe(`${prefix}${value}&session=sess_-1&mac=${macOf(value)}`);
+  });
+
+  it.each(['sign-and-broadcast', 'sign-transaction', 'sign-arbitrary'] as const)('refuses %s without a session', async method => {
+    await expect(buildRequestUrl({ ...signed, method } as DappRequestPayload)).rejects.toThrow(/Connect first/);
+  });
+
+  it('rejects payloads above the wallet limit', async () => {
+    await expect(buildRequestUrl({ ...payload, dapp: { name: 'x'.repeat(70_000) } })).rejects.toThrow(/accepts up to/);
   });
 });
 
 describe('validateCallback', () => {
-  it.each(['https://example.com/cb', 'https://localhost:5173/mobile', 'https://a.b.c/x?y=1#z'])('accepts %s', url => {
+  it.each(['https://example.com/cb', 'https://localhost:5173/mobile', 'https://a.b.c/x?y=1'])('accepts %s', url => {
     expect(validateCallback(url)).toBeNull();
   });
 
   it.each(['http://example.com', 'javascript:alert(1)', 'https://exa\\mple.com', 'https://例え.jp', 'adena://request'])('rejects %s', url => {
     expect(validateCallback(url)).not.toBeNull();
   });
+
+  it.each(['https://a.b.c/x?y=1#z', 'https://a.b.c/x#', 'https://a.b.c#response=x'])('rejects the fragment in %s', url => {
+    expect(validateCallback(url)).toMatch(/#/);
+  });
+});
+
+describe('readResponseFragment', () => {
+  it('reads the response from the fragment only', () => {
+    expect(readResponseFragment('#response=abc_-1')).toBe('abc_-1');
+    expect(readResponseFragment('')).toBeNull();
+    expect(readResponseFragment('#group-account')).toBeNull();
+  });
+});
+
+describe('parseDappSession', () => {
+  it('accepts base64url id and key', () => {
+    expect(parseDappSession({ ...session, extra: 1 })).toEqual(session);
+  });
+
+  it.each([undefined, null, 'x', {}, { id: 'a' }, { id: 'a&b', key: session.key }, { id: 'a', key: 'a+b/' }, { id: 'a', key: 'abcde' }, { id: '', key: '' }])(
+    'rejects %j',
+    value => {
+      expect(parseDappSession(value)).toBeNull();
+    },
+  );
 });
 
 describe('parseResponseParam', () => {
@@ -52,6 +118,10 @@ describe('parseResponseParam', () => {
 
   it('rejects malformed responses', () => {
     expect(() => parseResponseParam(encodeBase64Url('{"status":"ok"}'))).toThrow(/Malformed/);
+  });
+
+  it('does not quote the answer in the error', () => {
+    expect(() => parseResponseParam(encodeBase64Url('{"key":"SECRET" oops'))).toThrow(/^Malformed wallet response$/);
   });
 });
 
@@ -66,7 +136,7 @@ describe('assertMessages', () => {
 describe('validatePayload', () => {
   const now = 1_000_000;
   const tx: DappRequestPayload = {
-    version: 1,
+    version: 2,
     id: 'req-2',
     method: 'sign-and-broadcast',
     callback: 'https://onbloc.github.io/dapp-example/mobile',
@@ -86,9 +156,9 @@ describe('validatePayload', () => {
     expect(validatePayload({ ...tx, expiresAt: now + 24 * 3600_000 }, now)).toBeNull();
   });
 
-  it('takes the origin from an https dapp.url only when the callback is left out', () => {
+  it('leaves the callback out of sign-and-broadcast only', () => {
     expect(validatePayload({ ...tx, callback: undefined }, now)).toBeNull();
-    expect(validatePayload({ ...tx, callback: undefined, dapp: { name: 'Example', url: 'http://localhost:5173/' } }, now)).toMatch(/https dapp.url/);
+    expect(validatePayload({ ...tx, callback: undefined, dapp: { name: 'Example', url: 'http://localhost:5173/' } }, now)).toBeNull();
     expect(validatePayload({ ...tx, method: 'sign-transaction', callback: undefined }, now)).toMatch(/callback is required/);
   });
 

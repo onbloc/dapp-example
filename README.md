@@ -68,20 +68,28 @@ The Cosmos / AtomOne examples use the Keplr-compatible `window.adena.cosmos` nam
 
 VM Query Eval calls the RPC `vm/qeval` query directly. When the page is served over https, an `http://` RPC is blocked by the browser as mixed content, and the node must allow CORS.
 
-## Mobile: deep link protocol v1
+## Mobile: deep link protocol v2
 
 ```
-Request:  adena://request?payload=<base64url(JSON payload)>
-Response: <callback>?response=<base64url(JSON response)>
+Request:  <base>?payload=<base64url(JSON payload)>[&session=<id>&mac=<tag>]
+Response: <callback>#response=<base64url(JSON response)>
+```
+
+`<base>` is `adena://request` (default) or `https://adena.app/request`. The https form opens the wallet only once adena.app hosts its app-link files; until then, or without the app, the browser loads adena.app and its server receives the request in the URL (never the session key).
+
+Every method but `connect` is authenticated with the session `connect` returned:
+
+```
+tag = base64url(HMAC-SHA256(base64url-decoded session.key, UTF-8 bytes of the exact payload query value))
 ```
 
 ```jsonc
 // payload
 {
-  "version": 1,
+  "version": 2,
   "id": "req-123",                       // echoed back as requestId
   "method": "connect",                   // connect | sign-transaction | sign-and-broadcast | sign-arbitrary
-  "callback": "https://example.com/cb",  // https, plain ASCII host; optional for sign-and-broadcast
+  "callback": "https://example.com/cb",  // https, plain ASCII host, no "#"; optional for sign-and-broadcast
   "dapp": { "name": "My dApp", "url": "https://example.com", "icon": "https://example.com/icon.svg" },
   "chainId": "gnoland-1",                // required for transactions
   "expiresAt": 1767225600000,            // epoch ms; required for every method but connect, at most 24 h ahead
@@ -95,13 +103,14 @@ Response: <callback>?response=<base64url(JSON response)>
 }
 
 // response
-{ "requestId": "req-123", "status": "success", "data": { "address": "g1...", "publicKey": {}, "chainId": "gnoland-1" } }
+{ "requestId": "req-123", "status": "success", "data": { "address": "g1...", "publicKey": {}, "chainId": "gnoland-1", "session": { "id": "...", "key": "..." } } }
 { "requestId": "req-123", "status": "failure", "error": { "code": "USER_REJECTED", "message": "User rejected the request" } }
 ```
 
 - `sign-transaction` returns `{ signedTx, address }`; `sign-and-broadcast` returns `{ hash, height?, committed? }`. A broadcast whose outcome is unknown fails with `TRANSACTION_PENDING` and `data.hash`.
-- `sign-arbitrary` signs `data` in the gno sign-data format with the callback origin bound in, and returns `{ signed, signature: { pubKey, signature } }`. It needs an https callback. `data` is 1 to 4096 UTF-8 bytes (no control character but the line feed); `purpose` is 1-64 ASCII letters, digits or `. _ / -`.
-- Transaction and sign requests require a prior `connect` from the same origin. Without a callback, a `sign-and-broadcast` takes its origin from `dapp.url`, which must then be https.
+- `sign-arbitrary` signs `data` in the gno sign-data format with the callback origin bound in, and returns `{ signed, signature: { pubKey, signature } }`. It needs an https callback. Put a one-time nonce issued by your server in `data`, so a signature cannot be reused. `data` is 1 to 4096 UTF-8 bytes (no control character but the line feed); `purpose` is 1-64 ASCII letters, digits or `. _ / -`.
+- Transaction and sign requests need the session of a prior `connect` from the same origin. Without a callback, a `sign-and-broadcast` takes its origin from that session.
+- `session.key` is a secret: never log or show it. On Android, an https `connect` answer opens only in the default browser, so connect from that browser.
 - The signer of every message (`caller`, `from_address`, `creator`) must be the wallet's current account.
 - The payload is limited to 64 KiB, the request id to 128 characters and `dapp.name` to 64.
 - Adena accepts each request id once.
@@ -109,11 +118,11 @@ Response: <callback>?response=<base64url(JSON response)>
 How this example uses it:
 
 1. A request is saved to History as `pending` with its `id` before the page navigates to `adena://request`.
-2. The wallet opens the callback URL (the `/mobile` page by default). The page decodes `?response=`, completes the matching entry, and removes the parameter from the URL.
-3. A successful `connect` response stores the account, which the **Use connected** buttons fill in.
-4. A response whose `requestId` was not sent from this browser is kept as *Unmatched* and never updates the session.
+2. The wallet opens the callback URL (the `/mobile` page by default). The page decodes `#response=`, completes the matching entry, and removes the fragment from the browser history.
+3. A successful `connect` response stores the account, which the **Use connected** buttons fill in, and its session in `localStorage`, one per account address. Connecting the account again replaces it; **Forget account** and **Clear** delete it. Without a session the page asks you to connect first.
+4. A response whose `requestId` was not sent from this browser is kept as *Unmatched* and never updates the account or a session.
 
-On desktop, the **QR** button hands a request to a phone; the response then returns to that phone's browser. To get the response on the desktop, connect over the relay instead.
+On desktop, the **QR** button hands a request to a phone; the response then returns to that phone's browser. A desktop browser therefore gets no session from a QR Connect, and can build only Connect links. To sign from a desktop, connect over the relay instead.
 
 **Expires in** applies to every request. Transaction and sign requests need 1 to 1440 minutes; `0` leaves the expiry out of Connect only.
 
@@ -141,20 +150,21 @@ Templates are declared on an action (`ActionDef.templates`); see `src/features/m
 
 The chain applies to the whole page: `dev.gnoswap` (default), `gnoland-1` or `onyx-1`. GnoSwap uses the same realm paths and `wugnot:GNS` 0.3% pool on all three. On `gnoland-1` the requests move real GNOT.
 
-Both settings are URL parameters, so a link opens the page preconfigured:
+These settings are URL parameters, so a link opens the page preconfigured:
 
 ```
-/mobile/example?chain=onyx-1&address=g1...
+/mobile/example?chain=onyx-1&address=g1...&link=https
 ```
 
 | Parameter | Value |
 | --- | --- |
 | `chain` | `dev.gnoswap` (default), `gnoland-1`, `onyx-1`; anything else falls back to the default |
 | `address` | Signer of steps 2 and 3; filled from the Connect response, otherwise the saved mobile session |
+| `link` | `https` uses `https://adena.app/request`; anything else uses `adena://request` |
 
 The old `/mobile/gnoswap` path redirects here.
 
-Steps 2 and 3 are signed by the connected account, so they are built after Connect. Connect returns to this page. A QR Connect returns to the phone instead of the desktop, so the address can also be entered by hand to build the next QR codes on the desktop.
+Steps 2 and 3 are signed by the connected account and its session, so they are built after Connect, on the same browser. Connect returns to this page. A QR Connect returns to the phone instead of the desktop, so open this page on the phone for steps 2 and 3, or use the relay.
 
 Steps 2 and 3 leave out `callback` by default, so after broadcasting Adena Mobile shows the transaction in the app. Check **Return to this page after a broadcast** to send the response back instead. Requests expire after 60 minutes, because the wallet requires `expiresAt` on transactions. Adena accepts each request id once, so every QR code is rebuilt as a new request every 5 seconds and when the page becomes visible again.
 
@@ -181,4 +191,4 @@ How this example uses it:
 3. Only `sign-transaction` and `sign-and-broadcast` go over the relay. Connect is the pairing itself, and `sign-arbitrary` needs a callback the wallet can bind the origin to.
 4. The page acks each relay message after saving its effect, so answers that arrive while the page is closed are received on the next visit (the relay keeps them for up to an hour).
 
-The pairing requires an https page (`dapp.url` is the origin the wallet shows), so use `npm run dev:https` or the deployed page. Adena Mobile connects only to the relay its build is configured with: debug and QA builds use the dev relay, and release builds do not support relay pairing yet. This example keeps the pairing and session keys in `localStorage`.
+The pairing requires an https page (`dapp.url` is the origin the wallet shows), so use `npm run dev:https` or the deployed page. The relay uses no deep link session. Adena Mobile connects only to the relay its build is configured with: debug and QA builds use the dev relay, and release builds do not support relay pairing yet. This example keeps the pairing and session keys in `localStorage`.

@@ -1,9 +1,15 @@
 import { GNO_MOBILE_NETWORKS, type NetworkPreset } from '@/config/networks';
 
+import type { LinkBase } from './protocol';
+
 export const QUICK_PATH = 'mobile/example';
 export const CHAIN_PARAM = 'chain';
 export const ADDRESS_PARAM = 'address';
 export const MODE_PARAM = 'mode';
+export const LINK_PARAM = 'link';
+
+// The https form opens the wallet only once adena.app hosts its app-link files.
+export const resolveLinkBase = (value: string | null): LinkBase => (value === 'https' ? 'https' : 'app');
 
 // qr: deep link requests shown as QR codes; relay: requests sent over a paired relay session.
 export type QuickMode = 'qr' | 'relay';

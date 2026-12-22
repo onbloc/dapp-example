@@ -8,6 +8,7 @@ import { Button } from '@/ui/Button';
 
 import { type ChatSession, connect, conversationText, errorMessage, serviceUrl, SessionEnded } from './ai.service';
 import { Answer } from './Answer';
+import { readProposal, requestProposal, type Proposal } from './proposal';
 import './ai.css';
 
 const examples = ['What is my GNOT balance?', 'Show my latest transfers', 'What is the current block height?'];
@@ -22,6 +23,9 @@ function Conversation({ session, newChat, signOut }: ConversationProps) {
   const [draft, setDraft] = useState('');
   const [error, setError] = useState('');
   const [checking, setChecking] = useState(false);
+  const [walletStatus, setWalletStatus] = useState<Record<string, string>>({});
+  const walletPending = useRef(false);
+  const [approving, setApproving] = useState(false);
   const log = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
 
@@ -39,8 +43,17 @@ function Conversation({ session, newChat, signOut }: ConversationProps) {
     fetchStateHistory: false,
     onError: fail,
   });
-  const busy = stream.isLoading || checking;
+  const busy = stream.isLoading || checking || approving;
   const messages = stream.messages;
+  let newestUserMessage = messages.length - 1;
+  while (newestUserMessage >= 0 && messages[newestUserMessage].type !== 'human') newestUserMessage--;
+  const proposals = new Map<string, Proposal>();
+  if (!stream.isLoading && newestUserMessage !== -1) {
+    for (const message of messages.slice(newestUserMessage + 1)) {
+      const proposal = readProposal(message, session);
+      if (proposal) proposals.set(proposal.id, proposal);
+    }
+  }
   useEffect(() => {
     if (log.current) log.current.scrollTop = log.current.scrollHeight;
   }, [messages, busy]);
@@ -67,11 +80,32 @@ function Conversation({ session, newChat, signOut }: ConversationProps) {
     }
   }
 
+  async function approve(proposal: Proposal) {
+    if (busy || walletPending.current || walletStatus[proposal.id]) return;
+    walletPending.current = true;
+    setApproving(true);
+    try {
+      const response = await requestProposal(adena(), session, proposal);
+      setWalletStatus(previous => ({
+        ...previous,
+        [proposal.id]: response.status === 'success'
+          ? 'Wallet reported success.'
+          : response.message || 'Wallet request was cancelled or rejected.',
+      }));
+    } catch (cause) {
+      if (cause instanceof SessionEnded) fail(cause);
+      setWalletStatus(previous => ({ ...previous, [proposal.id]: errorMessage(cause) }));
+    } finally {
+      walletPending.current = false;
+      setApproving(false);
+    }
+  }
+
   return <>
     <div className="ai-controls">
       <code>{session.address}</code>
       <Button size="sm" disabled={busy} onClick={newChat}>New chat</Button>
-      <Button size="sm" variant="ghost" onClick={() => signOut()}>Sign out</Button>
+      <Button size="sm" variant="ghost" disabled={approving} onClick={() => signOut()}>Sign out</Button>
     </div>
     <div className="ai-log" ref={log} role="log" aria-label="Conversation">
       {messages.map((message, index) => {
@@ -82,7 +116,20 @@ function Conversation({ session, newChat, signOut }: ConversationProps) {
           {message.type === 'human' ? <p>{text}</p> : <Answer text={text} />}
         </div>;
       })}
-      {busy && <p role="status">{checking && !stream.isLoading ? 'Checking wallet…' : 'Responding…'}</p>}
+      {[...proposals.values()].map(proposal => <section key={proposal.id} className="ai-ai" aria-label="Unsigned transaction">
+        <strong>Unsigned transaction</strong>
+        <p>{proposal.chain_id} · <code>{proposal.from_address}</code></p>
+        <ol>
+          {proposal.messages.map(({ value }, index) => <li key={index}>
+            {'to_address' in value
+              ? <><code>{value.amount}</code> to <code>{value.to_address}</code></>
+              : <code>{value.pkg_path}.{value.func}({(value.args ?? []).map(arg => JSON.stringify(arg)).join(', ')}); send={value.send || '0'}{value.max_deposit && `; max deposit=${value.max_deposit}`}</code>}
+          </li>)}
+        </ol>
+        {walletStatus[proposal.id] ? <p role="status">{walletStatus[proposal.id]}</p>
+          : <Button size="sm" variant="primary" disabled={busy} onClick={() => void approve(proposal)}>Review in Adena</Button>}
+      </section>)}
+      {busy && <p role="status">{approving ? 'Waiting for Adena…' : checking && !stream.isLoading ? 'Checking wallet…' : 'Responding…'}</p>}
     </div>
     {error && <p className="ai-error" role="alert">{error}</p>}
     {!messages.length && <div className="ai-examples">
@@ -144,7 +191,7 @@ export default function AiPage() {
       <section className="hero">
         <Badge tone={session ? 'success' : 'pending'}>{session?.chainId ?? 'Not connected'}</Badge>
         <h1>Ask Onbloc AI</h1>
-        <p>Explore your Gno.land balances, transactions and network activity. The assistant can read data, but cannot send funds or approve transactions.</p>
+        <p>Explore Gno.land or ask for a transaction proposal. Only you can approve and submit a transaction in Adena.</p>
       </section>
       <section className="ai-panel" aria-label="Wallet chat">
         {session ? <Conversation key={conversation} session={session} newChat={() => setConversation(n => n + 1)} signOut={signOut} /> : (

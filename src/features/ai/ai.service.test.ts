@@ -1,11 +1,12 @@
 import { afterEach, expect, it, vi } from 'vitest';
 
 import { connect, conversationText, errorMessage, SessionEnded } from './ai.service';
+import { readProposal, requestProposal } from './proposal';
 
 const address = 'g1jg8mtutu9khhfwc4nxmuhcpftf0pajdhfvsqf5';
 const success = <T>(data: T) => ({ code: 0, type: '', status: 'success' as const, message: '', data });
 
-function setup(chainId = 'onyx-1', origin = window.location.origin) {
+function setup(chainId = 'onyx-1', origin = window.location.origin, finalMessages: unknown[] = [{ type: 'ai', content: 'Hello there' }]) {
   const account = { address, chainId };
   const proof = { signed: {}, signature: {} };
   const wallet = {
@@ -32,7 +33,7 @@ function setup(chainId = 'onyx-1', origin = window.location.origin) {
     expect(url).toMatch(/\/threads\/example\/runs\/stream$/);
     expect(body.context).toEqual({ account: address, chain_id: chainId, locale: 'ko' });
     expect(body.assistant_id).toBe('gnoland');
-    return new Response('event: messages\ndata: [{"type":"AIMessageChunk","content":"Hello"},{}]\n\nevent: values\ndata: {"messages":[{"type":"ai","content":"Hello there"}]}\n\n', {
+    return new Response(`event: messages\ndata: [{"type":"AIMessageChunk","content":"Hello"},{}]\n\nevent: values\ndata: ${JSON.stringify({ messages: finalMessages })}\n\n`, {
       headers: { 'Content-Type': 'text/event-stream' },
     });
   });
@@ -63,6 +64,41 @@ it.each(['gnoland-1', 'onyx-1'])('authenticates and streams LangGraph responses 
   account.chainId = chain;
   account.address = 'different';
   await expect(session.checkWallet()).rejects.toThrow(SessionEnded);
+});
+
+it('passes the artifact from authenticated SSE to the wallet only on explicit approval', async () => {
+  const messages = [
+    { type: '/bank.MsgSend', value: { from_address: address, to_address: address, amount: '1000000ugnot' } },
+    { type: '/vm.m_call', value: { caller: address, pkg_path: 'gno.land/r/demo/counter', func: 'Increment', args: null, send: '', max_deposit: '' } },
+  ];
+  const { wallet, signal } = setup('onyx-1', window.location.origin, [
+    { type: 'ai', content: 'CONFIRM' },
+    { type: 'tool', name: 'prepare_transaction', content: '{"confirmation":"CONFIRM"}', artifact: {
+      id: 'sse-proposal', kind: 'unsigned_transaction', chain_id: 'onyx-1', from_address: address,
+      expires_at: '2099-01-01T00:00:00Z', messages,
+    } },
+  ]);
+  const session = await connect(wallet, signal);
+  const thread = await session.client.threads.create();
+  const events = session.client.runs.stream(thread.thread_id, 'gnoland', {
+    input: { messages: [{ type: 'human', content: 'Prepare the transaction' }] },
+    context: { account: address, chain_id: 'onyx-1', locale: 'ko' },
+    streamMode: ['messages-tuple', 'values'],
+  });
+  const proposals = [];
+  for await (const event of events) {
+    if (event.event !== 'values') continue;
+    const data: unknown = event.data;
+    if (!data || typeof data !== 'object' || !('messages' in data) || !Array.isArray(data.messages)) continue;
+    for (const message of data.messages) {
+      const proposal = readProposal(message, session);
+      if (proposal) proposals.push(proposal);
+    }
+  }
+  expect(proposals.map(proposal => proposal.id)).toEqual(['sse-proposal']);
+  expect(wallet.DoContract).not.toHaveBeenCalled();
+  await requestProposal(wallet, session, proposals[0]);
+  expect(wallet.DoContract).toHaveBeenCalledExactlyOnceWith({ messages, gasFee: 1, gasWanted: 3_000_000 });
 });
 
 it('requests a fresh sign-in proof when Adena is already connected', async () => {

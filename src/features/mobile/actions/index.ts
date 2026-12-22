@@ -67,7 +67,7 @@ const signMessage: DeepLinkAction = {
   group: 'account',
   title: 'Sign Message',
   description:
-    'sign-arbitrary: signs a text message in the gno sign-data format, with the callback origin bound in. Needs a connected site, an https callback and an expiry. Not available over the relay.',
+    'sign-arbitrary: signs a text message in the gno sign-data format, with the callback origin bound in. Needs a connected site, an https callback and an expiry. Over the relay the origin is adena-relay://<host> instead.',
   fields: [
     { name: 'signer', label: 'Signer', mono: true, placeholder: 'g1...', resolver: useConnected },
     { name: 'data', label: 'Message', type: 'textarea', hint: 'Up to 4096 UTF-8 bytes; line feeds are allowed, other control characters are not.' },

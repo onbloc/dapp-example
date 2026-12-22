@@ -7,7 +7,7 @@ Examples for integrating the Adena wallet from a dApp, on two platforms:
 | Route | Platform | Transport |
 | --- | --- | --- |
 | `/` | Web | Provider injected by the Adena browser extension (`window.adena`) |
-| `/mobile` | Mobile | Adena Mobile deep links (`adena://request`), or the relay after a QR connection (`adena://pair`) |
+| `/mobile` | Mobile | Adena Mobile deep links (`adena://request`), or the relay after connecting once (`adena://pair`) |
 | `/mobile/example` | Mobile | Quick test links and QR codes (`dev.gnoswap`, `gnoland-1`, `onyx-1`) |
 
 Switch between them with the **Web / Mobile** toggle in the header. Every execution (inputs, request, result) is saved to the **History** drawer in `localStorage`, and can be loaded back into its form. The header also switches between the light (default) and dark themes.
@@ -41,7 +41,7 @@ src/
     history/           localStorage-backed history store and drawer
     web/               window.adena wrappers, Cosmos sign doc builders, qeval, web actions
     mobile/            Deep link protocol, callback handling, connected session, mobile actions and templates
-      relay/           Relay client, end-to-end encryption and the dApp side of a QR-paired session
+      relay/           Relay connection through `@adena-wallet/sdk/mobile`, recorded in the history
   lib/                 Storage, base64url, JSON, address and platform helpers
   ui/                  Design system primitives and styles
 ```
@@ -158,27 +158,25 @@ Steps 2 and 3 are signed by the connected account, so they are built after Conne
 
 Steps 2 and 3 leave out `callback` by default, so after broadcasting Adena Mobile shows the transaction in the app. Check **Return to this page after a broadcast** to send the response back instead. Requests expire after 60 minutes, because the wallet requires `expiresAt` on transactions. Adena accepts each request id once, so every QR code is rebuilt as a new request every 5 seconds and when the page becomes visible again.
 
-## Mobile: relay (QR) connection
+## Mobile: relay connection
 
-A desktop page cannot receive a deep link answer, so it pairs with Adena Mobile through the Adena relay (`wss://dev-relay.adena.app`, adena-push-service `docs/relay.md`). The relay only forwards ciphertext.
+The page connects to Adena Mobile through the Adena relay with [`@adena-wallet/sdk/mobile`](https://github.com/onbloc/adena-wallet/tree/main/packages/sdk), which does the pairing, the end-to-end encryption and the reconnects. Requests and answers come back to the page that sent them, so it needs no callback.
 
+```ts
+import { ADENA_DEV_RELAY_URL, AdenaMobile } from '@adena-wallet/sdk/mobile';
+
+const adena = new AdenaMobile({ dapp: { name: 'My dApp' }, relayUrl: ADENA_DEV_RELAY_URL });
+
+adena.subscribe(({ pairing }) => showQrCode(pairing?.uri));
+const { address } = await adena.connect({ chainId: 'dev.gnoswap' });
+const { hash } = await adena.signAndBroadcast({ messages });
 ```
-1. Page:   pairingKey (32 B), X25519 key pair (a, A)
-           subscribe T_p = hex(sha256(pairingKey)); publish pair_proposal { id, publicKey: A, dapp, chainId?, expiresAt }
-           QR: adena://pair?v=1&key=<base64url pairingKey>&pub=<base64url A>&expiresAt=<ms>
-2. Wallet: scans the QR with its in-app scanner, the user approves the Connect
-           pair_response { id, response, publicKey: B, expiresAt } on T_p, then response { id, response: { address, publicKey, chainId } } on T_s
-3. Both:   sessionKey = HKDF-SHA256(X25519(own, peer), salt = pairingKey, info = "adena-relay-session-v1"), T_s = hex(sha256(sessionKey))
-4. Page:   request { id, method, chainId, expiresAt, params } on T_s (with a push to the phone); the wallet answers with response { id, response }
-```
 
-Every message is `base64(0x00 || nonce(12) || ChaCha20-Poly1305(key, nonce, JSON))`, sealed with the pairing key on `T_p` and the session key on `T_s`. Either side ends the session with `session_delete`; it otherwise lasts 7 days.
+How this example uses it (`src/features/mobile/relay`):
 
-How this example uses it:
+1. **Connect Adena Mobile** in the *Relay connection* card shows a pairing QR for 5 minutes on a computer: scan it with the QR scanner in Adena Mobile, not the phone camera. On the phone that has Adena, the button opens it instead.
+2. After the wallet approves, the account is saved like a deep link Connect, and request cards show **Send over relay**. The answer completes the History entry and shows on the card.
+3. `sign-transaction`, `sign-and-broadcast` and `sign-arbitrary` go over the relay. The origin in a `sign-arbitrary` proof is then `adena-relay://<host>`, not `https://<host>`: the wallet cannot verify the host of a relay session, so a server has to accept that origin on purpose, and not for anything that grants access.
+4. Answers that arrive while the page is reloading or suspended are received when it is back.
 
-1. **Connect with QR** in the *Relay connection* card shows a pairing QR for 5 minutes. Scan it with the QR scanner in Adena Mobile, not the phone camera.
-2. After the wallet approves, the account is saved like a deep link Connect, and transaction cards show **Send over relay**. The answer completes the History entry and shows on the card.
-3. Only `sign-transaction` and `sign-and-broadcast` go over the relay. Connect is the pairing itself, and `sign-arbitrary` needs a callback the wallet can bind the origin to.
-4. The page acks each relay message after saving its effect, so answers that arrive while the page is closed are received on the next visit (the relay keeps them for up to an hour).
-
-The pairing requires an https page (`dapp.url` is the origin the wallet shows), so use `npm run dev:https` or the deployed page. Adena Mobile connects only to the relay its build is configured with: debug and QA builds use the dev relay, and release builds do not support relay pairing yet. This example keeps the pairing and session keys in `localStorage`.
+The connection requires an https page (`dapp.url` is the origin the wallet shows), so use `npm run dev:https` or the deployed page. Adena Mobile connects only to the relay its build is configured with: debug and QA builds use the dev relay, released builds `wss://relay.adena.app`. The session key is kept in `localStorage`.

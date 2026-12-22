@@ -5,9 +5,8 @@ import { addHistory, historyStore, updateHistory, type HistoryStatus } from '@/f
 import { usePrefill } from '@/features/history/prefill.store';
 import { prepareRequest, recordRequest } from '@/features/mobile/mobile.service';
 import { mobileSettingsStore } from '@/features/mobile/mobile.store';
-import { isTransactionMethod } from '@/features/mobile/protocol';
 import { dappRelay } from '@/features/mobile/relay/relay.service';
-import { relayStore } from '@/features/mobile/relay/relay.store';
+import { useRelay } from '@/features/mobile/relay/use-relay';
 import { stringify, toPlain, toSerializableError } from '@/lib/json';
 import { useStore } from '@/lib/use-store';
 import { Badge } from '@/ui/Badge';
@@ -35,7 +34,7 @@ export const ActionCard = ({ action }: { action: ActionDef }) => {
   const [busy, setBusy] = useState(false);
   const [showQr, setShowQr] = useState(false);
   const settings = useStore(mobileSettingsStore);
-  const relaySession = useStore(relayStore).session;
+  const relay = useRelay();
   const history = useStore(historyStore);
   // A relay answer arrives while the page stays open; the card follows its history entry.
   const [relayEntryId, setRelayEntryId] = useState<string | null>(null);
@@ -103,24 +102,19 @@ export const ActionCard = ({ action }: { action: ActionDef }) => {
     }
   };
 
-  const sendOverRelay = async () => {
+  const sendOverRelay = () => {
     if (action.kind !== 'deeplink') {
       return;
     }
-    setBusy(true);
     setOutcome(null);
     try {
-      const entry = await dappRelay.send(action, values);
-      setRelayEntryId(entry.id);
+      setRelayEntryId(dappRelay.send(action, values).id);
     } catch (error) {
-      setRelayEntryId(null);
       fail(error);
-    } finally {
-      setBusy(false);
     }
   };
 
-  const canRelay = Boolean(relaySession?.address) && prepared?.ok === true && isTransactionMethod(prepared.payload.method);
+  const canRelay = relay.account !== null && prepared?.ok === true && prepared.payload.method !== 'connect';
   const shown: Outcome | null = relayEntry
     ? { status: relayEntry.status, data: relayEntry.result ?? 'Sent over the relay. Approve it in Adena Mobile…' }
     : outcome;
@@ -170,8 +164,13 @@ export const ActionCard = ({ action }: { action: ActionDef }) => {
               Open in Adena
             </Button>
             {canRelay && (
-              <Button variant="secondary" size="lg" icon={<PhoneIcon />} loading={busy} onClick={sendOverRelay}>
+              <Button variant="secondary" size="lg" icon={<PhoneIcon />} onClick={sendOverRelay}>
                 Send over relay
+              </Button>
+            )}
+            {relayEntry?.status === 'pending' && relay.walletLink && (
+              <Button variant="ghost" size="sm" icon={<ExternalIcon />} onClick={() => dappRelay.openWallet()}>
+                Open Adena
               </Button>
             )}
             {prepared?.ok && <CopyButton text={prepared.url} label="Copy link" />}

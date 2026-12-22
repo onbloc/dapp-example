@@ -23,7 +23,7 @@ import { RESPONSE_PARAM, type GnoMessage } from './protocol';
 import { ADDRESS_PARAM, CHAIN_PARAM, isGnoAddress, MODE_PARAM, QUICK_CHAINS, quickPageUrl, resolveQuickChain, resolveQuickMode } from './quick-links';
 import { RelayCard } from './relay/RelayCard';
 import { dappRelay } from './relay/relay.service';
-import { relayStore } from './relay/relay.store';
+import { useRelay } from './relay/use-relay';
 import { buildGnotToGnsSwap, GNOSWAP } from './templates/gnoswap-swap';
 
 export const QUICK_RECIPIENT = 'g1ffzxha57dh0qgv9ma5v393ur0zexfvp6lsjpae';
@@ -169,22 +169,18 @@ interface RelayStepCardProps {
 const RelayStepCard = ({ action, address }: RelayStepCardProps) => {
   const history = useStore(historyStore);
   const [entryId, setEntryId] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const { walletLink } = useRelay();
   const entry = entryId ? history.find(item => item.id === entryId) : undefined;
-  const addressError = !address ? 'Connect with the relay QR first.' : !isGnoAddress(address) ? `${address} is not a valid g1 address.` : null;
+  const addressError = !address ? 'Connect over the relay first.' : !isGnoAddress(address) ? `${address} is not a valid g1 address.` : null;
 
-  const send = async () => {
-    setBusy(true);
+  const send = () => {
     setError(null);
     setEntryId(null);
     try {
-      const sent = await dappRelay.send(action, { address }, { expiresInMinutes: EXPIRES_IN_MINUTES });
-      setEntryId(sent.id);
+      setEntryId(dappRelay.send(action, { address }, { expiresInMinutes: EXPIRES_IN_MINUTES }).id);
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : String(failure));
-    } finally {
-      setBusy(false);
     }
   };
 
@@ -197,12 +193,17 @@ const RelayStepCard = ({ action, address }: RelayStepCardProps) => {
         </div>
         <Badge tone={addressError ? 'neutral' : 'accent'}>{addressError ? 'not ready' : 'ready'}</Badge>
       </header>
-      {addressError ? <p className="empty">{addressError}</p> : <p className="hint">Adena Mobile gets a push notification; approve it there.</p>}
+      {addressError ? <p className="empty">{addressError}</p> : <p className="hint">Approve it in Adena Mobile, which opens on this phone or gets a push notification.</p>}
       {error && <p className="inline-error">{error}</p>}
       <div className="card-actions">
-        <Button variant="primary" size="lg" icon={<PhoneIcon />} disabled={Boolean(addressError)} loading={busy} onClick={send}>
+        <Button variant="primary" size="lg" icon={<PhoneIcon />} disabled={Boolean(addressError)} onClick={send}>
           Send over relay
         </Button>
+        {entry?.status === 'pending' && walletLink && (
+          <Button variant="ghost" size="sm" icon={<ExternalIcon />} onClick={() => dappRelay.openWallet()}>
+            Open Adena
+          </Button>
+        )}
       </div>
       {entry && (
         <CodeBlock
@@ -221,13 +222,13 @@ export const MobileExamplePage = () => {
   const session = useStore(mobileSessionStore);
   const returnToPage = useStore(returnStore);
   const [routerAddress, setRouterAddress] = useState('');
-  const relaySession = useStore(relayStore).session;
+  const relayAccount = useRelay().account;
   const chainId = resolveQuickChain(params.get(CHAIN_PARAM));
   const mode = resolveQuickMode(params.get(MODE_PARAM));
   const relayMode = mode === 'relay';
   const addressParam = params.get(ADDRESS_PARAM);
   // Relay requests are signed by the account the relay session was paired with.
-  const address = relayMode ? (relaySession?.address ?? '') : (addressParam ?? session?.address ?? '').trim();
+  const address = relayMode ? (relayAccount?.address ?? '') : (addressParam ?? session?.address ?? '').trim();
 
   // Page settings live in the URL, so a link or QR to this page carries them.
   const setParam = (name: string, value: string, keepEmpty = false) =>
@@ -271,8 +272,8 @@ export const MobileExamplePage = () => {
         <h1>Mobile Quick Test</h1>
         <p>
           Fixed requests for testing Adena Mobile. Connect first: the send and swap requests are signed by the connected account. In QR mode each request is a deep
-          link QR and Adena shows the transaction in the app after a broadcast; in relay mode a pairing QR connects once and requests are sent to the phone over the
-          relay. Set <code>?mode=relay</code>, <code>?chain=</code> and <code>?address=</code> in the URL to open this page preconfigured.
+          link QR and Adena shows the transaction in the app after a broadcast; in relay mode a pairing QR, or a link on the phone itself, connects once and
+          requests are sent over the relay. Set <code>?mode=relay</code>, <code>?chain=</code> and <code>?address=</code> in the URL to open this page preconfigured.
         </p>
         <Link to="/mobile">← All mobile examples</Link>
       </section>
@@ -281,11 +282,9 @@ export const MobileExamplePage = () => {
 
       {chainId === 'gnoland-1' && <div className="notice">Mainnet: steps 2 and 3 move real GNOT, and the swap has no slippage protection.</div>}
 
-      {relayMode
-        ? isMobileDevice() && <div className="notice">The relay pairing QR is scanned by the phone from another screen. Open this page on a desktop browser.</div>
-        : !isMobileDevice() && (
-            <div className="notice">Scan a QR with the phone camera. A QR Connect returns to the phone, so enter the address below to build the next QR codes here.</div>
-          )}
+      {!relayMode && !isMobileDevice() && (
+        <div className="notice">Scan a QR with the phone camera. A QR Connect returns to the phone, so enter the address below to build the next QR codes here.</div>
+      )}
 
       <article className="card compact">
         <header className="card-header">
@@ -300,7 +299,7 @@ export const MobileExamplePage = () => {
             <label htmlFor="quick-mode">Connection</label>
             <select id="quick-mode" className="input" value={mode} onChange={event => setParam(MODE_PARAM, event.target.value === 'relay' ? 'relay' : '')}>
               <option value="qr">QR (deep link)</option>
-              <option value="relay">Relay (pairing QR)</option>
+              <option value="relay">Relay (pairing QR or link)</option>
             </select>
           </div>
           <div className="field">

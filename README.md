@@ -68,6 +68,17 @@ The Cosmos / AtomOne examples use the Keplr-compatible `window.adena.cosmos` nam
 
 VM Query Eval calls the RPC `vm/qeval` query directly. When the page is served over https, an `http://` RPC is blocked by the browser as mixed content, and the node must allow CORS.
 
+## AI chat
+
+`/ai` signs in with `SignArbitrary` and streams a chat from the service set in `VITE_AI_SERVICE_URL`.
+
+- Transaction proposals and answer cards are the `artifact` of a tool message, told apart by its top-level `kind`. Unknown kinds and unknown top-level fields are ignored. A proposal with an unknown message type, message field or `schema_version` is not offered for signing.
+- `context.cards` lists the cards the page can draw: `insufficient_balance`, `token_price`, `exchanges` and `realms`.
+- Progress steps arrive as `custom` stream events. Each event replaces the previous list, and the steps are hidden once the answer starts.
+- **Simulated** is shown only when a proposal has `verification`. It does not mean that the transaction is safe or that it will succeed.
+- `DoContract` answers once a node accepted the transaction, not once a block ran it. The page looks the hash up over RPC and only then sends `confirmed` or `failed` to `PUT /session-reviews/{thread_id}/{proposal_id}`. An outcome it cannot prove is not reported. That includes `TRANSACTION_REJECTED`, which Adena also returns when its window is closed during the broadcast.
+- The service deletes a thread 30 days after it was created.
+
 ## Mobile: deep link protocol v2
 
 ```

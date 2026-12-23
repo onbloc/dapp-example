@@ -51,3 +51,16 @@
 .ai-proposal-value { margin: 0 0 8px; color: var(--accent-text); font-size: 20px; font-weight: 650; font-variant-numeric: tabular-nums; }
 .ai-proposal-value span { color: var(--text-muted); }
 .ai-proposal-footer { border-top: 1px solid var(--border); }
+.ai-proposal-tags { display: flex; align-items: center; gap: 8px; }
+
+.ai-card { margin-block: 18px 4px; padding: 14px 16px; border: 1px solid var(--border-strong); border-radius: var(--radius-lg); line-height: 1.5; }
+.ai-card h3 { margin: 0 0 8px; font-size: 15px; }
+.ai-card :where(p, ul) { margin: 0 0 8px; }
+.ai-card ul { padding-inline-start: 1.4em; }
+.ai-card a { color: var(--accent-text); text-decoration: underline; text-underline-offset: 3px; }
+.ai-card small, .ai-steps small { color: var(--text-muted); }
+
+.ai-steps { margin: 18px 0 4px; padding-inline-start: 1.4em; }
+.ai-step-pending, .ai-step-done, .ai-step-skipped { color: var(--text-muted); }
+.ai-step-active { font-weight: 600; }
+.ai-step-failed { color: var(--failure); }

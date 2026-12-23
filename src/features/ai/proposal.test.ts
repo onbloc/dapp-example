@@ -32,8 +32,31 @@ describe('chat transaction proposal', () => {
     { ...tool, artifact: { ...artifact, messages: [{ type: '/vm.m_run', value: {} }] } },
     { ...tool, artifact: { ...artifact, messages: [{ ...call, value: { ...call.value, args: [123] } }] } },
     { ...tool, artifact: { ...artifact, messages: [{ ...send, value: { ...send.value, from_address: recipient } }] } },
+    { ...tool, artifact: { ...artifact, schema_version: 2 } },
+    { ...tool, artifact: { ...artifact, schema_version: null } },
+    { ...tool, artifact: { ...artifact, messages: [{ ...call, note: 'unseen' }] } },
+    { ...tool, artifact: { ...artifact, messages: [{ ...call, value: { ...call.value, session: 'unseen' } }] } },
+    { ...tool, artifact: { ...artifact, messages: [{ ...send, value: { ...send.value, memo: 'unseen' } }] } },
   ])('does not expose an untrusted or unusable proposal', message => {
     expect(readProposal(message, session)).toBeUndefined();
+  });
+
+  it('reads the optional display fields and ignores unknown ones beside the messages', () => {
+    const verification = { status: 'simulated', checked_at: '2026-01-01T00:00:00.123456Z', block_height: 2477839, gas_used: 1236842 };
+    const estimated_output = { token: 'gno.land/r/gnoswap/gns.GNS', amount: '1250000', decimals: 6 };
+    expect(readProposal({ ...tool, artifact: { ...artifact, schema_version: 1, verification, estimated_output, added_later: {} } }, session)).toMatchObject({
+      verification: { checkedAt: Date.parse('2026-01-01T00:00:00.123Z'), blockHeight: 2477839 },
+      estimatedOutput: estimated_output,
+    });
+  });
+
+  it('keeps a proposal usable but unverified when the display fields are missing or malformed', () => {
+    for (const extra of [{}, { verification: { status: 'skipped' }, estimated_output: { token: 'GNS', amount: '1.5', decimals: 6 } }]) {
+      const proposal = readProposal({ ...tool, artifact: { ...artifact, ...extra } }, session);
+      expect(proposal?.messages).toEqual([send, call]);
+      expect(proposal?.verification).toBeUndefined();
+      expect(proposal?.estimatedOutput).toBeUndefined();
+    }
   });
 
   it('never invokes the wallet if account validation fails or the proposal expires while waiting', async () => {

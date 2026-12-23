@@ -6,9 +6,14 @@ import { adena } from '@/features/web/adena';
 import { Badge } from '@/ui/Badge';
 import { Button } from '@/ui/Button';
 
-import { type ChatSession, connect, conversationText, errorMessage, type PromptSuggestions, serviceUrl, SessionEnded } from './ai.service';
+import { type ChatSession, connect, conversationText, errorMessage, type PromptSuggestions, runContext, serviceUrl, SessionEnded } from './ai.service';
 import { Answer } from './Answer';
+import { formatUnits } from './artifact';
+import { Card } from './Card';
+import { readCard } from './cards';
+import { isAnswering, type ProgressStep, readProgress } from './progress';
 import { readProposal, requestProposal, type Proposal } from './proposal';
+import { describeOutcome, lookupOn, settle } from './transaction-result';
 import './ai.css';
 
 interface ConversationProps {
@@ -23,6 +28,10 @@ function Conversation({ session, newChat, signOut }: ConversationProps) {
   const [error, setError] = useState('');
   const [checking, setChecking] = useState(false);
   const [walletStatus, setWalletStatus] = useState<Record<string, string>>({});
+  // Kept after they expire: what happened to a transaction must stay visible, or it may be sent twice.
+  const [handedOver, setHandedOver] = useState<Record<string, Proposal>>({});
+  const [steps, setSteps] = useState<ProgressStep[]>([]);
+  const threadId = useRef<string>(undefined);
   const walletPending = useRef(false);
   const [approving, setApproving] = useState(false);
   const log = useRef<HTMLDivElement>(null);
@@ -41,12 +50,19 @@ function Conversation({ session, newChat, signOut }: ConversationProps) {
     assistantId: 'gnoland',
     fetchStateHistory: false,
     onError: fail,
+    onThreadId: id => { threadId.current = id; },
+    // Registering this listener is what adds `custom` to the run's stream modes.
+    onCustomEvent: data => {
+      const next = readProgress(data);
+      if (next) setSteps(next);
+    },
   });
   const busy = stream.isLoading || checking || approving;
   const messages = stream.messages;
+  const visibleSteps = stream.isLoading && !isAnswering(messages) ? steps : [];
   let newestUserMessage = messages.length - 1;
   while (newestUserMessage >= 0 && messages[newestUserMessage].type !== 'human') newestUserMessage--;
-  const proposals = new Map<string, Proposal>();
+  const proposals = new Map<string, Proposal>(Object.entries(handedOver));
   if (!stream.isLoading && newestUserMessage !== -1) {
     for (const message of messages.slice(newestUserMessage + 1)) {
       const proposal = readProposal(message, session);
@@ -55,7 +71,7 @@ function Conversation({ session, newChat, signOut }: ConversationProps) {
   }
   useEffect(() => {
     if (log.current) log.current.scrollTop = log.current.scrollHeight;
-  }, [messages, busy]);
+  }, [messages, busy, steps]);
 
   useEffect(() => {
     let active = true;
@@ -76,13 +92,14 @@ function Conversation({ session, newChat, signOut }: ConversationProps) {
     const question = draft.trim();
     if (busy || !question) return;
     setError('');
+    setSteps([]);
     setChecking(true);
     try {
       await session.checkWallet();
       const message: Message = { type: 'human', content: question };
       setDraft('');
       await stream.submit({ messages: [message] }, {
-        context: { account: session.address, chain_id: session.chainId, locale: navigator.language },
+        context: runContext(session, navigator.language),
         optimisticValues: previous => ({ messages: [...(previous.messages ?? []), message] }),
         onError: () => setDraft(question),
       });
@@ -94,21 +111,28 @@ function Conversation({ session, newChat, signOut }: ConversationProps) {
     }
   }
 
+  async function followResult(response: AdenaResponse, show: (status: string) => void, proposalId: string, thread?: string) {
+    show(response.status === 'success' ? 'Submitted. Checking the chain…' : describeOutcome(response));
+    const result = await settle(response, lookupOn(session.chainId, session.signal), session.signal);
+    show(describeOutcome(response, result));
+    // Only a record for the service: a failure must not hide what happened to the transaction.
+    if (result && thread) await session.reportResult(thread, proposalId, result).catch(console.warn);
+  }
+
   async function approve(proposal: Proposal) {
     if (busy || walletPending.current || walletStatus[proposal.id]) return;
+    const thread = threadId.current;
+    const show = (status: string) => setWalletStatus(previous => ({ ...previous, [proposal.id]: status }));
     walletPending.current = true;
+    setHandedOver(previous => ({ ...previous, [proposal.id]: proposal }));
     setApproving(true);
     try {
       const response = await requestProposal(adena(), session, proposal);
-      setWalletStatus(previous => ({
-        ...previous,
-        [proposal.id]: response.status === 'success'
-          ? 'Wallet reported success.'
-          : response.message || 'Wallet request was cancelled or rejected.',
-      }));
+      // Runs on its own, so the chat stays usable while the chain is checked.
+      void followResult(response, show, proposal.id, thread);
     } catch (cause) {
       if (cause instanceof SessionEnded) fail(cause);
-      setWalletStatus(previous => ({ ...previous, [proposal.id]: errorMessage(cause) }));
+      show(errorMessage(cause));
     } finally {
       walletPending.current = false;
       setApproving(false);
@@ -123,6 +147,8 @@ function Conversation({ session, newChat, signOut }: ConversationProps) {
     </div>
     <div className="ai-log" ref={log} role="log" aria-label="Conversation">
       {messages.map((message, index) => {
+        const card = readCard(message, session);
+        if (card) return <Card key={message.id ?? index} card={card} />;
         const text = conversationText(message);
         if (!text) return null;
         return <div key={message.id ?? index} className={`ai-${message.type}`}>
@@ -136,10 +162,19 @@ function Conversation({ session, newChat, signOut }: ConversationProps) {
             <p>Transaction proposal</p>
             <h3>{proposal.messages.length > 1 ? `${proposal.messages.length} actions` : proposal.messages[0].type === '/bank.MsgSend' ? 'Send funds' : 'Contract call'}</h3>
           </div>
-          <span className="ai-proposal-network">{proposal.chain_id}</span>
+          <span className="ai-proposal-tags">
+            {proposal.verification && <Badge tone="success">Simulated</Badge>}
+            <span className="ai-proposal-network">{proposal.chain_id}</span>
+          </span>
         </header>
         <dl className="ai-proposal-fields ai-proposal-sender">
           <dt>From</dt><dd><code>{proposal.from_address}</code></dd>
+          {proposal.estimatedOutput && <><dt>Estimated</dt><dd>
+            {formatUnits(proposal.estimatedOutput.amount, proposal.estimatedOutput.decimals)} <code>{proposal.estimatedOutput.token}</code>
+          </dd></>}
+          <dt>Simulation</dt><dd>{proposal.verification
+            ? `Passed near block ${proposal.verification.blockHeight} at ${new Date(proposal.verification.checkedAt).toLocaleTimeString()}. The result can still change.`
+            : 'Not available. Check the details in your wallet.'}</dd>
         </dl>
         <ol className="ai-proposal-actions">
           {proposal.messages.map(({ value }, index) => <li key={index}>
@@ -165,6 +200,9 @@ function Conversation({ session, newChat, signOut }: ConversationProps) {
           </>}
         </footer>
       </section>)}
+      {visibleSteps.length > 0 && <ol className="ai-steps" aria-label="Progress">
+        {visibleSteps.map(({ id, title, status }) => <li key={id} className={`ai-step-${status}`}>{title} <small>{status}</small></li>)}
+      </ol>}
       {busy && <p role="status">{approving ? 'Waiting for Adena…' : checking && !stream.isLoading ? 'Checking wallet…' : 'Responding…'}</p>}
     </div>
     {error && <p className="ai-error" role="alert">{error}</p>}
@@ -254,7 +292,7 @@ export default function AiPage() {
         <summary>Service settings</summary>
         <p>API: <code>{serviceUrl || 'Not configured'}</code></p>
         <p>The wallet signs this site's origin: <code>{location.origin}</code>. The server must allow this exact origin in <code>ONBLOC_AUTH_ALLOWED_ORIGINS</code>.</p>
-        <p>Threads are stored by the service. This page keeps your token in memory only. Signing out clears the local conversation, not the server thread.</p>
+        <p>The service deletes a thread 30 days after it was created. This page keeps your token in memory only. Signing out clears the local conversation, not the server thread.</p>
       </details>
     </div>
   );

@@ -8,12 +8,12 @@ import { Button } from '@/ui/Button';
 
 import { type ChatSession, connect, conversationText, errorMessage, type PromptSuggestions, runContext, serviceUrl, SessionEnded } from './ai.service';
 import { Answer } from './Answer';
-import { formatUnits } from './artifact';
+import { formatUnits, record } from './artifact';
 import { Card } from './Card';
 import { readCard } from './cards';
 import { isAnswering, type ProgressStep, readProgress } from './progress';
 import { readProposal, requestProposal, type Proposal } from './proposal';
-import { lookupOn, settle } from './transaction-result';
+import { hexHash, lookupOn, settle } from './transaction-result';
 import './ai.css';
 
 interface ConversationProps {
@@ -28,6 +28,8 @@ function Conversation({ session, newChat, signOut }: ConversationProps) {
   const [error, setError] = useState('');
   const [checking, setChecking] = useState(false);
   const [walletStatus, setWalletStatus] = useState<Record<string, string>>({});
+  // Kept after they expire: what happened to a transaction must stay visible, or it may be sent twice.
+  const [handedOver, setHandedOver] = useState<Record<string, Proposal>>({});
   const [steps, setSteps] = useState<ProgressStep[]>([]);
   const threadId = useRef<string>(undefined);
   const walletPending = useRef(false);
@@ -60,7 +62,7 @@ function Conversation({ session, newChat, signOut }: ConversationProps) {
   const visibleSteps = stream.isLoading && !isAnswering(messages) ? steps : [];
   let newestUserMessage = messages.length - 1;
   while (newestUserMessage >= 0 && messages[newestUserMessage].type !== 'human') newestUserMessage--;
-  const proposals = new Map<string, Proposal>();
+  const proposals = new Map<string, Proposal>(Object.entries(handedOver));
   if (!stream.isLoading && newestUserMessage !== -1) {
     for (const message of messages.slice(newestUserMessage + 1)) {
       const proposal = readProposal(message, session);
@@ -115,7 +117,7 @@ function Conversation({ session, newChat, signOut }: ConversationProps) {
     if (result?.status === 'confirmed') show('Confirmed on chain.');
     else if (result?.status === 'failed') show('Failed on chain.');
     else if (response.status === 'success') show('Submitted, not confirmed yet. Check your wallet before trying again.');
-    else show(answer);
+    else if (!result && hexHash(record(response.data)?.hash)) show(`${answer} It may still have been sent. Check your wallet before trying again.`);
     // Only a record for the service: a failure must not hide what happened to the transaction.
     if (result && thread) await session.reportResult(thread, proposalId, result).catch(console.warn);
   }
@@ -125,6 +127,7 @@ function Conversation({ session, newChat, signOut }: ConversationProps) {
     const thread = threadId.current;
     const show = (status: string) => setWalletStatus(previous => ({ ...previous, [proposal.id]: status }));
     walletPending.current = true;
+    setHandedOver(previous => ({ ...previous, [proposal.id]: proposal }));
     setApproving(true);
     try {
       const response = await requestProposal(adena(), session, proposal);

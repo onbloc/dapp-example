@@ -158,7 +158,7 @@ export const MobilePage = () => {
         <Badge tone="accent">adena://request · adena://pair · deep link protocol v2</Badge>
         <h1>Mobile app</h1>
         <p>
-          Sends requests to Adena Mobile through deep links, or over the relay after a QR connection. A deep link answer opens the callback URL with{' '}
+          Sends requests to Adena Mobile through deep links, or over the relay after connecting once. A deep link answer opens the callback URL with{' '}
           <code>#response=</code>, and Connect returns the session that signs later requests; a relay answer comes back to this page. Pending requests are saved in the history and completed when the response arrives.
         </p>
         <Link to="/mobile/example">Quick test links →</Link>
@@ -168,7 +168,7 @@ export const MobilePage = () => {
 
       {!isMobileDevice() && (
         <div className="notice">
-          You are on a desktop browser. Connect with the relay QR to send transactions to Adena Mobile and get the answers here. To use deep links, open this page on the
+          You are on a desktop browser. Connect over the relay to send requests to Adena Mobile and get the answers here. To use deep links, open this page on the
           phone and tap Connect there.
         </div>
       )}

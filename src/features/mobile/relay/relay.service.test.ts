@@ -1,338 +1,239 @@
+import { AdenaMobileError, type AdenaMobile, type AdenaMobileOptions, type MobileState, type ResumedAnswerListener } from '@adena-wallet/sdk/mobile';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { DeepLinkAction } from '@/core/action';
 import { historyStore } from '@/features/history/history.store';
 
 import { MOBILE_ACTION_GROUPS } from '../actions';
+import { prepareRequest } from '../mobile.service';
 import { mobileSessionStore, mobileSettingsStore } from '../mobile.store';
-import type { RelaySocket } from './relay-client';
-import {
-  base64UrlToBytes,
-  bytesToBase64Url,
-  createRelayKeyPair,
-  deriveSessionKey,
-  hexToBytes,
-  openRelayMessage,
-  relayTopicOf,
-  sealRelayMessage,
-} from './relay-crypto';
-import { DappRelay, SESSION_TTL_MS } from './relay.service';
-import { relaySettingsStore, relayStore } from './relay.store';
+import { DappRelay, prepareRelayRequest } from './relay.service';
+import { relaySettingsStore } from './relay.store';
 
-interface Stored {
-  topic: string;
-  messageId: string;
-  message: string;
-  sender: string;
-  ttl?: number;
+const ACCOUNT = { address: 'g1wallet', publicKey: 'cHVi', chainId: 'dev.gnoswap', expiresAt: 1 };
+const IDLE: MobileState = { status: 'disconnected', account: null, pairing: null, requests: [], walletLink: null };
+const CONNECTED: MobileState = { ...IDLE, status: 'connected', account: ACCOUNT };
+
+// What the client finds stored when it starts.
+let initial: MobileState = IDLE;
+
+interface Answer {
+  resolve: (value: object) => void;
+  reject: (error: Error) => void;
 }
 
-// In-memory relay: keeps each message until a client other than its sender acks it, and resends unacked ones on subscribe.
-class FakeRelay {
-  messages: Stored[] = [];
-  sockets = new Set<FakeSocket>();
-  private nextId = 0;
+// Stands in for the SDK client: requests are listed as soon as they are asked for, like the real one does.
+class FakeMobile {
+  state: MobileState = initial;
+  resumed: ResumedAnswerListener = () => undefined;
+  readonly answers: Answer[] = [];
+  readonly calls: unknown[][] = [];
+  readonly stop = vi.fn();
+  readonly start = vi.fn();
+  readonly disconnect = vi.fn(async () => undefined);
+  private listener: () => void = () => undefined;
 
-  publish(sender: string, topic: string, message: string, ttl?: number): string {
-    const stored = { topic, messageId: `m${this.nextId++}`, message, sender, ttl };
-    this.messages.push(stored);
-    this.sockets.forEach(socket => socket.deliver(stored));
-    return stored.messageId;
+  constructor(readonly options: AdenaMobileOptions) {}
+
+  getState = () => this.state;
+  subscribe = (listener: () => void) => {
+    this.listener = listener;
+    return () => undefined;
+  };
+  onResumedAnswer = (listener: ResumedAnswerListener) => {
+    this.resumed = listener;
+    return () => undefined;
+  };
+  set = (state: MobileState) => {
+    this.state = state;
+    this.listener();
+  };
+  connect = (options: unknown) => this.ask('connect', undefined, options);
+  signTransaction = (params: unknown, options: unknown) => this.request('sign-transaction', params, options);
+  signAndBroadcast = (params: unknown, options: unknown) => this.request('sign-and-broadcast', params, options);
+  signArbitrary = (params: unknown, options: unknown) => this.request('sign-arbitrary', params, options);
+
+  private request(method: 'sign-transaction' | 'sign-and-broadcast' | 'sign-arbitrary', params: unknown, options: unknown) {
+    this.set({ ...this.state, requests: [...this.state.requests, { id: `sdk-${this.calls.length}`, method, expiresAt: 1, sent: false }] });
+    return this.ask(method, params, options);
   }
 
-  ack(clientId: string, topic: string, messageId: string): void {
-    this.messages = this.messages.filter(item => !(item.topic === topic && item.messageId === messageId && item.sender !== clientId));
-  }
-
-  unacked(topic: string): Stored[] {
-    return this.messages.filter(item => item.topic === topic);
-  }
-}
-
-const relay = new FakeRelay();
-
-class FakeSocket implements RelaySocket {
-  readyState = 0;
-  onopen: (() => void) | null = null;
-  onclose: (() => void) | null = null;
-  onerror: (() => void) | null = null;
-  onmessage: ((event: { data: unknown }) => void) | null = null;
-  readonly clientId: string;
-  readonly topics = new Set<string>();
-
-  constructor(url: string) {
-    this.clientId = new URL(url.replace(/^wss:/, 'https:')).searchParams.get('clientId') ?? '';
-    relay.sockets.add(this);
-    queueMicrotask(() => {
-      this.readyState = 1;
-      this.onopen?.();
-    });
-  }
-
-  send(data: string): void {
-    const { id, method, params } = JSON.parse(data);
-    const reply = (result: Record<string, unknown>) => queueMicrotask(() => this.onmessage?.({ data: JSON.stringify({ id, result }) }));
-
-    if (method === 'subscribe') {
-      this.topics.add(params.topic);
-      reply({});
-      queueMicrotask(() => relay.unacked(params.topic).forEach(item => this.deliver(item)));
-    } else if (method === 'unsubscribe') {
-      this.topics.delete(params.topic);
-      reply({});
-    } else if (method === 'publish') {
-      reply({ messageId: relay.publish(this.clientId, params.topic, params.message, params.ttl) });
-    } else if (method === 'ack') {
-      relay.ack(this.clientId, params.topic, params.messageId);
-      reply({});
-    }
-  }
-
-  deliver(item: Stored): void {
-    if (this.readyState === 1 && this.topics.has(item.topic) && item.sender !== this.clientId) {
-      queueMicrotask(() => this.onmessage?.({ data: JSON.stringify({ method: 'message', params: item }) }));
-    }
-  }
-
-  close(): void {
-    this.readyState = 3;
-    relay.sockets.delete(this);
-    queueMicrotask(() => this.onclose?.());
+  private ask(...call: unknown[]): Promise<never> {
+    this.calls.push(call);
+    return new Promise((resolve, reject) => this.answers.push({ resolve: resolve as Answer['resolve'], reject }));
   }
 }
 
-// The wallet side of the protocol, talking to the fake relay directly.
-class FakeWallet {
-  readonly clientId = 'f'.repeat(64);
-
-  publish(topic: string, key: Uint8Array, body: unknown): string {
-    return relay.publish(this.clientId, topic, sealRelayMessage(key, body));
-  }
-
-  // Reads the proposal behind a pairing URI and answers it; returns the session key.
-  approve(uri: string, account = 'g1wallet'): { key: Uint8Array; topic: string } {
-    const params = new URLSearchParams(uri.split('?')[1]);
-    const pairingKey = base64UrlToBytes(params.get('key')!);
-    const pairingTopic = relayTopicOf(pairingKey);
-    const proposal = openRelayMessage(pairingKey, relay.unacked(pairingTopic)[0].message) as { id: string; publicKey: string };
-    const wallet = createRelayKeyPair();
-    const key = deriveSessionKey(wallet.privateKey, base64UrlToBytes(proposal.publicKey), pairingKey);
-    const topic = relayTopicOf(key);
-
-    this.publish(pairingTopic, pairingKey, {
-      type: 'pair_response',
-      id: proposal.id,
-      response: { requestId: proposal.id, status: 'success' },
-      publicKey: bytesToBase64Url(wallet.publicKey),
-      expiresAt: Date.now() + SESSION_TTL_MS,
-    });
-    this.publish(topic, key, { type: 'response', id: proposal.id, response: { requestId: proposal.id, status: 'success', data: { address: account, chainId: 'dev.gnoswap' } } });
-    return { key, topic };
-  }
-}
-
-const settle = async (): Promise<void> => {
-  for (let i = 0; i < 20; i++) {
-    await new Promise(resolve => setTimeout(resolve, 0));
-  }
-};
-
-const send = MOBILE_ACTION_GROUPS.flatMap(group => group.actions).find(item => item.id === 'mobile-send') as DeepLinkAction;
+const settle = () => new Promise(resolve => setTimeout(resolve, 0));
+const action = (id: string) => MOBILE_ACTION_GROUPS.flatMap(group => group.actions).find(item => item.id === id) as DeepLinkAction;
+const send = action('mobile-send');
 const sendValues = { ...send.defaults, chainId: 'dev.gnoswap', from: 'g1wallet', to: 'g1to', amount: '1' };
 
+let mobiles: FakeMobile[];
 let service: DappRelay;
-const wallet = new FakeWallet();
+
+const create = () =>
+  new DappRelay(options => {
+    const mobile = new FakeMobile(options);
+    mobiles.push(mobile);
+    return mobile as unknown as AdenaMobile;
+  });
 
 beforeEach(() => {
-  Object.defineProperty(globalThis, 'WebSocket', { value: FakeSocket, configurable: true });
-  relay.messages = [];
+  const items = new Map<string, string>();
+  vi.stubGlobal('sessionStorage', {
+    getItem: (key: string) => items.get(key) ?? null,
+    setItem: (key: string, value: string) => items.set(key, value),
+    removeItem: (key: string) => items.delete(key),
+  });
   historyStore.set([]);
   mobileSessionStore.set(null);
-  relayStore.set({ pairing: null, session: null });
   relaySettingsStore.set({ url: 'wss://relay.test' });
   mobileSettingsStore.set({ callback: 'https://onbloc.github.io/dapp-example/mobile', dappName: 'Test', expiresInMinutes: '10' });
-  service = new DappRelay();
+  initial = IDLE;
+  mobiles = [];
+  service = create();
   service.start();
 });
 
 afterEach(() => {
   service.stop();
-  vi.useRealTimers();
+  vi.unstubAllGlobals();
 });
 
-describe('relay pairing', () => {
-  it('stores the session and the account after the wallet approves', async () => {
-    const pairing = await service.pair('dev.gnoswap');
-    const { topic } = wallet.approve(pairing.uri);
-    await settle();
+describe('relay connection', () => {
+  it('saves the account and completes the history entry', async () => {
+    const done = service.connect('dev.gnoswap');
+    expect(historyStore.get()).toMatchObject([{ actionId: 'relay-connect', status: 'pending' }]);
+    expect(mobiles[0].options).toMatchObject({ relayUrl: 'wss://relay.test', dapp: { name: 'Test' } });
+    expect(mobiles[0].calls).toEqual([['connect', undefined, { chainId: 'dev.gnoswap' }]]);
 
-    expect(relayStore.get()).toMatchObject({ pairing: null, session: { topic, address: 'g1wallet', chainId: 'dev.gnoswap' } });
-    expect(mobileSessionStore.get()?.address).toBe('g1wallet');
-    expect(historyStore.get().find(entry => entry.requestId === pairing.id)?.status).toBe('success');
-    // Everything the wallet sent was acked once handled.
-    expect(relay.unacked(pairing.topic).filter(item => item.sender === wallet.clientId)).toHaveLength(0);
-    expect(relay.unacked(topic)).toHaveLength(0);
+    mobiles[0].set(CONNECTED);
+    mobiles[0].answers[0].resolve(ACCOUNT);
+    await done;
+
+    expect(service.getState()).toMatchObject({ status: 'connected', account: { address: 'g1wallet' } });
+    expect(mobileSessionStore.get()).toMatchObject({ address: 'g1wallet', chainId: 'dev.gnoswap' });
+    expect(historyStore.get()).toMatchObject([{ status: 'success' }]);
   });
 
-  it('completes and acks a response whose data is not an object', async () => {
-    const pairing = await service.pair();
-    const { key, topic } = wallet.approve(pairing.uri);
-    await settle();
-    const entry = await service.send(send, sendValues);
+  it('shows why it failed, but not a cancel', async () => {
+    const declined = service.connect();
+    mobiles[0].answers[0].reject(new AdenaMobileError('USER_REJECTED', 'User rejected the request'));
+    await declined;
+    expect(service.getState().error).toBe('User rejected the request');
 
-    wallet.publish(topic, key, { type: 'response', id: entry.requestId, response: { requestId: entry.requestId, status: 'success', data: 'signed' } });
-    await settle();
-
-    expect(historyStore.get().find(item => item.id === entry.id)?.status).toBe('success');
-    expect(relay.unacked(topic).filter(item => item.sender === wallet.clientId)).toHaveLength(0);
+    const canceled = service.connect();
+    mobiles[0].answers[1].reject(new AdenaMobileError('CANCELED', 'The connection was canceled'));
+    await canceled;
+    expect(service.getState().error).toBeUndefined();
+    expect(historyStore.get().map(({ status }) => status)).toEqual(['failure', 'failure']);
   });
 
-  it('records a declined pairing without a session', async () => {
-    const pairing = await service.pair();
-    const pairingKey = hexToBytes(pairing.pairingKey);
-    wallet.publish(pairing.topic, pairingKey, {
-      type: 'pair_response',
-      id: pairing.id,
-      response: { requestId: pairing.id, status: 'failure', error: { code: 'USER_REJECTED', message: 'User rejected the request' } },
-    });
-    await settle();
-
-    expect(relayStore.get()).toMatchObject({ pairing: null, session: null, error: 'User rejected the request' });
-    expect(historyStore.get().find(entry => entry.requestId === pairing.id)?.status).toBe('failure');
-  });
-
-  it('ignores a pairing answer for another proposal', async () => {
-    const pairing = await service.pair();
-    wallet.publish(pairing.topic, hexToBytes(pairing.pairingKey), { type: 'pair_response', id: 'pair-other', response: { requestId: 'pair-other', status: 'success' } });
-    await settle();
-
-    expect(relayStore.get().pairing?.id).toBe(pairing.id);
-    expect(relayStore.get().session).toBeNull();
-  });
-
-  it('receives the answer that arrived while the page was closed', async () => {
-    const pairing = await service.pair();
+  it('completes a connection the page was reloaded during', () => {
+    void service.connect();
     service.stop();
-    const { topic } = wallet.approve(pairing.uri);
-
-    service = new DappRelay();
+    initial = { ...IDLE, status: 'connecting' };
+    service = create();
     service.start();
-    await settle();
+    expect(historyStore.get()).toMatchObject([{ status: 'pending' }]);
 
-    expect(relayStore.get().session).toMatchObject({ topic, address: 'g1wallet' });
+    mobiles[1].set(CONNECTED);
+    expect(historyStore.get()).toMatchObject([{ status: 'success' }]);
+    expect(mobileSessionStore.get()?.address).toBe('g1wallet');
   });
 
-  it('fails the pending connect when the QR expires', async () => {
-    const pairing = await service.pair();
-    relayStore.set(state => ({ ...state, pairing: { ...state.pairing!, expiresAt: Date.now() - 1 } }));
-    await settle();
+  it('says so when the wallet could not be told about a disconnect', async () => {
+    mobiles[0].set(CONNECTED);
+    mobiles[0].disconnect.mockImplementationOnce(async () => {
+      mobiles[0].set(IDLE);
+      throw new Error('Adena could not be told yet');
+    });
+    await service.disconnect();
+    expect(service.getState()).toMatchObject({ status: 'disconnected', error: 'Adena could not be told yet' });
 
-    expect(relayStore.get().pairing).toBeNull();
-    expect(historyStore.get().find(entry => entry.requestId === pairing.id)?.status).toBe('failure');
+    await service.disconnect();
+    expect(service.getState().error).toBeUndefined();
+  });
+
+  it('makes a new client for another relay or dApp name', () => {
+    relaySettingsStore.set({ url: 'wss://other.test' });
+    expect(mobiles[0].stop).toHaveBeenCalled();
+    expect(mobiles[1].options.relayUrl).toBe('wss://other.test');
+
+    mobileSettingsStore.set(settings => ({ ...settings, dappName: 'Renamed' }));
+    void service.connect();
+    expect(mobiles[2].options.dapp.name).toBe('Renamed');
   });
 });
 
-describe('relay session', () => {
-  const connect = async () => {
-    const pairing = await service.pair();
-    const session = wallet.approve(pairing.uri);
+describe('relay requests', () => {
+  beforeEach(() => mobiles[0].set(CONNECTED));
+
+  it('sends a transaction and completes it from the answer', async () => {
+    const entry = service.send(send, sendValues, { expiresInMinutes: '60' });
+    expect(entry).toMatchObject({ status: 'pending', requestId: 'sdk-0' });
+    expect(mobiles[0].calls[0]).toMatchObject(['sign-and-broadcast', { messages: [{ type: '/bank.MsgSend' }] }, { chainId: 'dev.gnoswap', expiresInMs: 3_600_000 }]);
+
+    mobiles[0].answers[0].resolve({ hash: 'HASH' });
     await settle();
-    return session;
-  };
+    expect(historyStore.get()).toMatchObject([{ status: 'success', result: { data: { hash: 'HASH' } } }]);
+  });
 
-  it('sends a transaction request and completes it from the answer', async () => {
-    const { key, topic } = await connect();
-    const entry = await service.send(send, sendValues);
-    const [stored] = relay.unacked(topic);
-    const request = openRelayMessage(key, stored.message) as { type: string; id: string; method: string; expiresAt: number; params: { messages: unknown[] } };
+  it('refuses another request until the relay holds the first, also without its history entry', () => {
+    service.send(send, sendValues);
+    historyStore.set([]);
+    expect(() => service.send(send, sendValues)).toThrow(/still being sent/);
+    expect(mobiles[0].calls).toHaveLength(1);
+    expect(historyStore.get()).toEqual([]);
 
-    expect(request).toMatchObject({ type: 'request', id: entry.requestId, method: 'sign-and-broadcast', chainId: 'dev.gnoswap' });
-    expect(request.expiresAt).toBeGreaterThan(Date.now());
-    expect(request.params.messages).toHaveLength(1);
-    expect(historyStore.get().find(item => item.id === entry.id)?.status).toBe('pending');
+    mobiles[0].set({ ...mobiles[0].state, requests: mobiles[0].state.requests.map(request => ({ ...request, sent: true })) });
+    service.send(send, sendValues);
+    expect(mobiles[0].calls).toHaveLength(2);
+  });
 
-    wallet.publish(topic, key, { type: 'response', id: request.id, response: { requestId: request.id, status: 'success', data: { hash: 'HASH' } } });
+  it('sends a message to sign', async () => {
+    const sign = action('mobile-sign-arbitrary');
+    service.send(sign, { ...sign.defaults, signer: 'g1wallet' });
+    expect(mobiles[0].calls[0]).toMatchObject(['sign-arbitrary', { signer: 'g1wallet', purpose: 'auth/SignIn' }, { expiresInMs: 600_000 }]);
+  });
+
+  it('needs no deep-link callback or session', async () => {
+    mobileSettingsStore.set(settings => ({ ...settings, callback: '' }));
+    const sign = action('mobile-sign-arbitrary');
+    const values = { ...sign.defaults, signer: 'g1wallet' };
+    await expect(prepareRequest(sign, values)).rejects.toThrow(/callback/i);
+    expect(prepareRelayRequest(sign, values)).toMatchObject({ body: { method: 'sign-arbitrary' }, expiresInMs: 600_000 });
+    expect(service.send(sign, values)).toMatchObject({ status: 'pending' });
+  });
+
+  it('still checks the inputs and the expiry', () => {
+    const sign = action('mobile-sign-arbitrary');
+    expect(() => prepareRelayRequest(sign, { ...sign.defaults, signer: 'g1wallet', purpose: 'not valid' })).toThrow(/purpose/);
+    expect(() => prepareRelayRequest(send, sendValues, { expiresInMinutes: '0' })).toThrow(/expiry/);
+  });
+
+  it('keeps the hash of a transaction whose outcome is unknown', async () => {
+    service.send(send, sendValues);
+    mobiles[0].answers[0].reject(new AdenaMobileError('TRANSACTION_PENDING', 'sent', { hash: 'HASH' }));
     await settle();
-
-    expect(historyStore.get().find(item => item.id === entry.id)).toMatchObject({ status: 'success', result: { data: { hash: 'HASH' } } });
+    expect(historyStore.get()).toMatchObject([{ status: 'failure', result: { error: { code: 'TRANSACTION_PENDING' }, data: { hash: 'HASH' } } }]);
   });
 
-  it('takes the request expiry from the overrides when given', async () => {
-    const { key, topic } = await connect();
-    const before = Date.now();
-    await service.send(send, sendValues, { expiresInMinutes: '60' });
-    const request = openRelayMessage(key, relay.unacked(topic)[0].message) as { expiresAt: number };
-
-    expect(request.expiresAt).toBeGreaterThanOrEqual(before + 60 * 60_000);
-    expect(request.expiresAt).toBeLessThan(Date.now() + 61 * 60_000);
+  it('completes a request made before a reload', () => {
+    service.send(send, sendValues);
+    mobiles[0].resumed({
+      request: { id: 'sdk-0', method: 'sign-and-broadcast', expiresAt: 1, sent: true },
+      response: { requestId: 'sdk-0', status: 'success', data: { hash: 'HASH' } },
+    });
+    expect(historyStore.get()).toMatchObject([{ status: 'success' }]);
   });
 
-  it('refuses methods the wallet does not take over the relay', async () => {
-    await connect();
-    const connectAction = MOBILE_ACTION_GROUPS.flatMap(group => group.actions).find(item => item.id === 'mobile-connect') as DeepLinkAction;
-
-    await expect(service.send(connectAction, connectAction.defaults)).rejects.toThrow(/sign-transaction and sign-and-broadcast/);
-  });
-
-  it('refuses to send before a session exists', async () => {
-    await expect(service.send(send, sendValues)).rejects.toThrow(/Connect with the relay QR first/);
-  });
-
-  it('drops the session when the wallet ends it', async () => {
-    const { key, topic } = await connect();
-    wallet.publish(topic, key, { type: 'session_delete', id: 'd1' });
-    await settle();
-
-    expect(relayStore.get().session).toBeNull();
-    expect(relay.unacked(topic)).toHaveLength(0);
-  });
-
-  it('tells the wallet when this page disconnects', async () => {
-    vi.useFakeTimers({ toFake: ['Date'] });
-    const { key, topic } = await connect();
-    await service.disconnect();
-
-    expect(relayStore.get().session).toBeNull();
-    expect(relay.unacked(topic).map(item => (openRelayMessage(key, item.message) as { type: string }).type)).toEqual(['session_delete']);
-    expect(relay.unacked(topic)[0].ttl).toBe(7 * 24 * 60 * 60);
-  });
-
-  it('keeps the session_delete for what is left of the session plus the clock skew', async () => {
-    vi.useFakeTimers({ toFake: ['Date'] });
-    const { topic } = await connect();
-    vi.setSystemTime(relayStore.get().session!.expiresAt - 5_000);
-    await service.disconnect();
-
-    expect(relay.unacked(topic).map(item => item.ttl)).toEqual([305]);
-  });
-
-  it('never keeps the session_delete longer than a session lasts', async () => {
-    vi.useFakeTimers({ toFake: ['Date'] });
-    const { topic } = await connect();
-    vi.setSystemTime(Date.now() - 5_000);
-    await service.disconnect();
-
-    expect(relay.unacked(topic).map(item => item.ttl)).toEqual([7 * 24 * 60 * 60]);
-  });
-
-  it('does not tell the wallet about a session that already expired', async () => {
-    vi.useFakeTimers({ toFake: ['Date'] });
-    const { topic } = await connect();
-    vi.setSystemTime(relayStore.get().session!.expiresAt);
-    await service.disconnect();
-
-    expect(relayStore.get().session).toBeNull();
-    expect(relay.unacked(topic)).toHaveLength(0);
-  });
-
-  it('ends the earlier session when a new pairing replaces it', async () => {
-    vi.useFakeTimers({ toFake: ['Date'] });
-    const first = await connect();
-    vi.setSystemTime(Date.now() + 24 * 60 * 60 * 1000);
-    const second = await connect();
-
-    expect(relayStore.get().session?.topic).toBe(second.topic);
-    expect(relay.unacked(first.topic).map(item => (openRelayMessage(first.key, item.message) as { type: string }).type)).toEqual(['session_delete']);
-    expect(relay.unacked(first.topic)[0].ttl).toBe(6 * 24 * 60 * 60 + 300);
+  it('refuses a connect request, and any request without a connection', () => {
+    const connect = action('mobile-connect');
+    expect(() => service.send(connect, connect.defaults)).toThrow(/relay card/);
+    mobiles[0].set(IDLE);
+    expect(() => service.send(send, sendValues)).toThrow(/over the relay first/);
+    expect(historyStore.get()).toEqual([]);
   });
 });

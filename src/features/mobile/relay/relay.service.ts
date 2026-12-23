@@ -1,431 +1,240 @@
+import { AdenaMobile, AdenaMobileError, type AdenaMobileOptions, type MobileAccount, type MobileState, type SignArbitraryParams, type TransactionParams } from '@adena-wallet/sdk/mobile';
+
 import type { DeepLinkAction, FormValues } from '@/core/action';
-import { addHistory, findHistoryByRequestId, updateHistory, type HistoryEntry } from '@/features/history/history.store';
+import { addHistory, type HistoryEntry } from '@/features/history/history.store';
 import { createId } from '@/lib/id';
-import { readStorage, writeStorage } from '@/lib/storage';
 
 import { completeResponse, dappMetadata, requestExpiry } from '../mobile.service';
 import { mobileSettingsStore, type MobileSettings } from '../mobile.store';
-import { isHttpsUrl, MAX_PAYLOAD_BYTES, parseResponse, type DappResponse } from '../protocol';
-import { RelayClient, type RelayInboundMessage } from './relay-client';
-import {
-  base64UrlToBytes,
-  bytesToBase64Url,
-  bytesToHex,
-  createRelayKeyPair,
-  deriveSessionKey,
-  hexToBytes,
-  openRelayMessage,
-  randomKey,
-  RELAY_MAX_MESSAGE_CHARS,
-  relayTopicOf,
-  sealRelayMessage,
-} from './relay-crypto';
-import { relaySettingsStore, relayStore, type RelayPairing, type RelaySession } from './relay.store';
+import { validateSignArbitrary, type DappResponse } from '../protocol';
+import { relaySettingsStore } from './relay.store';
 
-// Relay protocol v1 (adena-push-service docs/relay.md, packages/adena-mobile/src/relay/relay-protocol.ts).
-export const RELAY_PROTOCOL_VERSION = 1;
-// The wallet caps a pairing QR at 5 minutes and refuses one more than 10 minutes out, which includes 5 minutes of clock skew.
-export const PAIRING_TTL_MS = 5 * 60 * 1000;
-export const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
-const MIN_TTL_S = 10;
-// How far apart the clocks of this page and the wallet may be.
-const CLOCK_SKEW_MS = 5 * 60 * 1000;
-// Messages handled in this tab; the relay resends unacked ones on every subscribe.
-const MAX_SEEN = 200;
+export type RelayState = MobileState & { error?: string };
 
-export const RelayMessageType = {
-  PAIR_PROPOSAL: 'pair_proposal',
-  PAIR_RESPONSE: 'pair_response',
-  REQUEST: 'request',
-  RESPONSE: 'response',
-  SESSION_DELETE: 'session_delete',
-} as const;
+type MobileFactory = (options: AdenaMobileOptions) => AdenaMobile;
 
-const ttlUntil = (expiresAt: number, now = Date.now()): number => Math.max(MIN_TTL_S, Math.ceil((expiresAt - now) / 1000));
+const IDLE: RelayState = { status: 'disconnected', account: null, pairing: null, requests: [], walletLink: null };
 
-export const buildPairingUri = (pairingKey: Uint8Array, publicKey: Uint8Array, expiresAt: number): string =>
-  `adena://pair?v=${RELAY_PROTOCOL_VERSION}&key=${bytesToBase64Url(pairingKey)}&pub=${bytesToBase64Url(publicKey)}&expiresAt=${expiresAt}`;
+// Names the connect this tab waits for, across a reload.
+const CONNECT_KEY = 'adena-dapp-example:mobile:relay:connect:v1';
 
-const clientId = (): string => {
-  const saved = readStorage<string | null>('mobile:relay:client:v1', null);
+const connected = (requestId: string, { address, publicKey, chainId }: MobileAccount): DappResponse => ({
+  requestId,
+  status: 'success',
+  data: { address, publicKey, chainId },
+});
 
-  if (saved && /^[0-9a-f]{64}$/.test(saved)) {
-    return saved;
-  }
+const failure = (requestId: string, error: unknown): DappResponse => {
+  const { code, message, data } =
+    error instanceof AdenaMobileError ? error : { code: 'RELAY_ERROR', message: error instanceof Error ? error.message : String(error), data: undefined };
 
-  const created = bytesToHex(randomKey());
-  writeStorage('mobile:relay:client:v1', created);
-  return created;
+  return { requestId, status: 'failure', error: { code, message }, ...(data ? { data } : {}) };
 };
 
-const fail = (requestId: string, message: string): DappResponse => ({ requestId, status: 'failure', error: { code: 'RELAY_ERROR', message } });
+// Checks what a relay request needs. The callback is only for deep links: the answer comes back over the relay.
+export const prepareRelayRequest = (action: DeepLinkAction, values: FormValues, overrides: Partial<MobileSettings> = {}) => {
+  const body = action.build(values);
 
-const errorMessage = (error: unknown): string => (error instanceof Error ? error.message : String(error));
+  if (body.method === 'connect') {
+    throw new Error('Connect with the relay card instead');
+  }
 
-// The dApp side of a relay session: pairs by QR, sends transaction requests and receives answers.
+  const inputError = body.method === 'sign-arbitrary' ? validateSignArbitrary(body.params) : null;
+
+  if (inputError) {
+    throw new Error(inputError);
+  }
+
+  const now = Date.now();
+  const expiresAt = requestExpiry(body.method, { ...mobileSettingsStore.get(), ...overrides }, now) as number;
+
+  return { body, expiresAt, expiresInMs: expiresAt - now };
+};
+
+// Whether the relay has not confirmed a request yet. Sending again would make a second one, and the wallet could run both.
+export const isSubmitting = ({ requests }: MobileState): boolean => requests.some(({ sent }) => !sent);
+
+// Adena Mobile through @adena-wallet/sdk/mobile, with every connection and request kept in the history.
 export class DappRelay {
-  private client: RelayClient | null = null;
-  private clientUrl = '';
-  private unlisten: (() => void) | null = null;
-  private readonly seen: string[] = [];
-  private expiryTimer: ReturnType<typeof setTimeout> | null = null;
-  private stopStores: (() => void)[] = [];
+  private mobile: AdenaMobile | null = null;
+  private url = '';
+  private dappName = '';
+  private connecting: string | null = null;
+  private error: string | undefined;
+  private state = IDLE;
+  private readonly listeners = new Set<() => void>();
+  private stopSettings: (() => void) | null = null;
 
-  start(): void {
-    if (this.stopStores.length > 0) {
-      return;
+  constructor(private readonly createMobile: MobileFactory = options => new AdenaMobile(options)) {}
+
+  // Picks up the session and the answers of an earlier visit.
+  readonly start = (): void => {
+    this.stopSettings ??= relaySettingsStore.subscribe(() => this.open());
+    this.open();
+  };
+
+  readonly stop = (): void => {
+    this.stopSettings?.();
+    this.stopSettings = null;
+    this.close();
+  };
+
+  readonly getState = (): RelayState => this.state;
+
+  readonly subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  };
+
+  // Resolves once the user approved. On a phone the SDK opens Adena; elsewhere state.pairing holds the QR code.
+  async connect(chainId?: string): Promise<void> {
+    // The wallet shows the name the client was made with.
+    if (this.dappName !== dappMetadata().name) {
+      this.close();
     }
-    this.stopStores = [relayStore.subscribe(() => this.sync()), relaySettingsStore.subscribe(() => this.sync())];
-    this.sync();
-  }
 
-  // Leaves the stored pairing and session as they are, like closing the page.
-  stop(): void {
-    this.stopStores.splice(0).forEach(unsubscribe => unsubscribe());
-    if (this.expiryTimer) {
-      clearTimeout(this.expiryTimer);
-      this.expiryTimer = null;
-    }
-    this.unlisten?.();
-    this.unlisten = null;
-    this.client?.close();
-    this.client = null;
-    this.clientUrl = '';
-  }
+    const mobile = this.open();
+    const requestId = createId('pair');
 
-  async pair(chainId?: string): Promise<RelayPairing> {
-    const dapp = dappMetadata();
+    // An earlier connect this one replaces is still waiting for its own answer.
+    this.connecting = requestId;
+    sessionStorage.setItem(CONNECT_KEY, requestId);
 
-    if (!isHttpsUrl(dapp.url)) {
-      throw new Error('The wallet pairs only with an https page. Run "npm run dev:https" or use the deployed page.');
-    }
-
-    const client = this.requireClient();
-    const pairingKey = randomKey();
-    const { privateKey, publicKey } = createRelayKeyPair();
-    const expiresAt = Date.now() + PAIRING_TTL_MS;
-    const pairing: RelayPairing = {
-      id: createId('pair'),
-      topic: relayTopicOf(pairingKey),
-      pairingKey: bytesToHex(pairingKey),
-      privateKey: bytesToHex(privateKey),
-      uri: buildPairingUri(pairingKey, publicKey, expiresAt),
-      ...(chainId ? { chainId } : {}),
-      expiresAt,
-      ready: false,
-    };
-    const proposal = {
-      type: RelayMessageType.PAIR_PROPOSAL,
-      id: pairing.id,
-      publicKey: bytesToBase64Url(publicKey),
-      dapp,
-      ...(chainId ? { chainId } : {}),
-      expiresAt,
-    };
-
-    this.abandonPairing('Replaced by a new QR code');
-    // Subscribed before the proposal goes out, so the wallet's answer cannot be missed.
-    relayStore.set(state => ({ ...state, pairing, error: undefined }));
-    const entry = addHistory({
+    this.publish(undefined);
+    addHistory({
       platform: 'mobile',
       actionId: 'relay-connect',
-      title: 'Connect (relay QR)',
+      title: 'Connect (relay)',
       values: chainId ? { chainId } : {},
       status: 'pending',
-      requestId: pairing.id,
-      request: { transport: 'relay', method: 'connect', ...proposal },
+      requestId,
+      request: { transport: 'relay', method: 'connect', ...(chainId ? { chainId } : {}) },
     });
 
     try {
-      await client.publish(pairing.topic, sealRelayMessage(pairingKey, proposal), ttlUntil(expiresAt));
+      completeResponse(connected(requestId, await mobile.connect(chainId ? { chainId } : {})));
     } catch (error) {
-      updateHistory(entry.id, { status: 'failure', result: fail(pairing.id, errorMessage(error)), completedAt: Date.now() });
-      relayStore.set(state => (state.pairing?.id === pairing.id ? { ...state, pairing: null, error: errorMessage(error) } : state));
-      throw error;
+      const response = failure(requestId, error);
+      completeResponse(response);
+      if (response.error?.code !== 'CANCELED') {
+        this.publish(response.error?.message);
+      }
+    } finally {
+      if (this.connecting === requestId) {
+        this.connecting = null;
+        sessionStorage.removeItem(CONNECT_KEY);
+      }
     }
-
-    const ready = { ...pairing, ready: true };
-    relayStore.set(state => (state.pairing?.id === pairing.id ? { ...state, pairing: ready } : state));
-    return ready;
   }
 
-  cancelPairing(): void {
-    this.abandonPairing('Cancelled on this page');
+  cancelConnect(): void {
+    this.mobile?.cancelConnect();
   }
 
-  // Sends a transaction request over the session; the answer completes the returned history entry.
-  async send(action: DeepLinkAction, values: FormValues, overrides: Partial<MobileSettings> = {}): Promise<HistoryEntry> {
-    const session = this.activeSession();
+  openWallet(): void {
+    this.mobile?.openWallet();
+  }
 
-    if (!session?.address) {
-      throw new Error('Connect with the relay QR first');
+  async disconnect(): Promise<void> {
+    this.publish(undefined);
+
+    try {
+      await this.mobile?.disconnect();
+    } catch (error) {
+      // Disconnected here, but the wallet may not know yet. A connection started meanwhile keeps its own message.
+      if (this.mobile?.getState().status === 'disconnected') {
+        this.publish(error instanceof Error ? error.message : String(error));
+      }
+    }
+  }
+
+  // Sends a request over the session; the answer completes the returned history entry.
+  send(action: DeepLinkAction, values: FormValues, overrides: Partial<MobileSettings> = {}): HistoryEntry {
+    const mobile = this.open();
+
+    if (!mobile.getState().account) {
+      throw new Error('Connect Adena Mobile over the relay first');
+    }
+    if (isSubmitting(mobile.getState())) {
+      throw new Error('The previous request is still being sent to the relay');
     }
 
-    const body = action.build(values);
-
-    if (body.method !== 'sign-transaction' && body.method !== 'sign-and-broadcast') {
-      throw new Error('Only sign-transaction and sign-and-broadcast requests go over the relay');
-    }
-
-    const expiresAt = requestExpiry(body.method, { ...mobileSettingsStore.get(), ...overrides }) as number;
-    const message = { type: RelayMessageType.REQUEST, id: createId('req'), method: body.method, chainId: body.chainId, expiresAt, params: body.params };
-    const key = hexToBytes(session.key);
-    const sealed = sealRelayMessage(key, message);
-
-    if (JSON.stringify(message).length > MAX_PAYLOAD_BYTES || sealed.length > RELAY_MAX_MESSAGE_CHARS) {
-      throw new Error('The request is too large for the relay');
-    }
-
-    const client = this.requireClient();
+    const { body, expiresAt, expiresInMs } = prepareRelayRequest(action, values, overrides);
+    const { method, params } = body;
+    const chainId = 'chainId' in body ? body.chainId : undefined;
+    const options = { expiresInMs, ...(chainId ? { chainId } : {}) };
+    const known = new Set(mobile.getState().requests.map(({ id }) => id));
+    const answer: Promise<object> =
+      method === 'sign-arbitrary'
+        ? mobile.signArbitrary(params as SignArbitraryParams, options)
+        : method === 'sign-transaction'
+          ? mobile.signTransaction(params as TransactionParams, options)
+          : mobile.signAndBroadcast(params as TransactionParams, options);
+    // The SDK's own id, which names the request again if the page is reloaded before the answer. None when nothing was sent.
+    const requestId = mobile.getState().requests.find(({ id }) => !known.has(id))?.id ?? createId('req');
     const entry = addHistory({
       platform: 'mobile',
       actionId: action.id,
       title: action.title,
       values,
       status: 'pending',
-      requestId: message.id,
-      request: { transport: 'relay', ...message },
+      requestId,
+      request: { transport: 'relay', id: requestId, method, ...(chainId ? { chainId } : {}), expiresAt, params },
     });
 
-    try {
-      // prompt: the relay pushes a notification to the phone that holds the session.
-      await client.publish(session.topic, sealed, ttlUntil(expiresAt), true);
-    } catch (error) {
-      updateHistory(entry.id, { status: 'failure', result: fail(message.id, errorMessage(error)), completedAt: Date.now() });
-      throw error;
-    }
-
+    answer.then(
+      data => completeResponse({ requestId, status: 'success', data: { ...data } }),
+      (error: unknown) => completeResponse(failure(requestId, error)),
+    );
     return entry;
   }
 
-  // Ends the session on both sides; the wallet removes it when it reads the delete.
-  async disconnect(): Promise<void> {
-    const session = relayStore.get().session;
-
-    relayStore.set(state => ({ ...state, session: null, error: undefined }));
-
-    if (session) {
-      await this.sendSessionDelete(session);
-    }
+  private close(): void {
+    this.mobile?.stop();
+    this.mobile = null;
   }
 
-  private activeSession(): RelaySession | null {
-    const session = relayStore.get().session;
-    return session && session.expiresAt > Date.now() ? session : null;
-  }
-
-  private requireClient(): RelayClient {
-    this.start();
-    const client = this.ensureClient();
-
-    if (!client) {
-      throw new Error('Set the relay URL in Settings');
-    }
-    return client;
-  }
-
-  private ensureClient(): RelayClient | null {
+  // One client per relay URL: a session belongs to the relay it was made on.
+  private open(): AdenaMobile {
     const url = relaySettingsStore.get().url.trim();
 
-    if (this.client && this.clientUrl === url) {
-      return this.client;
+    if (this.mobile && this.url === url) {
+      return this.mobile;
     }
 
-    this.unlisten?.();
-    this.client?.close();
-    this.client = url ? new RelayClient(url, clientId()) : null;
-    this.clientUrl = url;
-    this.unlisten = this.client?.onMessage(message => this.receive(message)) ?? null;
-    return this.client;
+    this.close();
+
+    const dapp = dappMetadata();
+    const mobile = this.createMobile({ dapp, relayUrl: url });
+
+    this.mobile = mobile;
+    this.url = url;
+    this.dappName = dapp.name;
+    mobile.subscribe(() => this.mobile === mobile && this.publish(this.error));
+    mobile.onResumedAnswer(({ response }) => completeResponse(response));
+    mobile.start();
+    this.publish(undefined);
+    return mobile;
   }
 
-  // Subscribes to the live pairing and session topics, and drops expired ones.
-  private sync(): void {
-    const now = Date.now();
-    const { pairing, session } = relayStore.get();
+  // A connection the page was reloaded during has no promise left; the SDK's state tells how it ended.
+  private finishResumedConnect(): void {
+    const requestId = this.connecting ? null : sessionStorage.getItem(CONNECT_KEY);
+    const { status, account } = this.state;
 
-    if (pairing && pairing.expiresAt <= now) {
-      this.abandonPairing('The QR code expired before the wallet answered');
-      return;
-    }
-    if (session && session.expiresAt <= now) {
-      relayStore.set(state => ({ ...state, session: null }));
+    if (!requestId || status === 'connecting') {
       return;
     }
 
-    const topics = [pairing?.topic, session?.topic].filter((topic): topic is string => Boolean(topic));
-    const client = topics.length > 0 ? this.ensureClient() : this.client;
-
-    client?.setTopics(topics);
-
-    if (this.expiryTimer) {
-      clearTimeout(this.expiryTimer);
-      this.expiryTimer = null;
-    }
-    if (pairing) {
-      this.expiryTimer = setTimeout(() => this.sync(), pairing.expiresAt - now + 50);
-    }
+    sessionStorage.removeItem(CONNECT_KEY);
+    completeResponse(account ? connected(requestId, account) : failure(requestId, new Error('The connection was not completed')));
   }
 
-  private abandonPairing(reason: string): void {
-    const pairing = relayStore.get().pairing;
-
-    if (!pairing) {
-      return;
-    }
-
-    relayStore.set(state => (state.pairing?.id === pairing.id ? { ...state, pairing: null } : state));
-
-    if (findHistoryByRequestId(pairing.id)?.status === 'pending') {
-      completeResponse(fail(pairing.id, reason));
-    }
-  }
-
-  private receive({ topic, messageId, message }: RelayInboundMessage): void {
-    const client = this.client;
-
-    if (!client) {
-      return;
-    }
-
-    // Handled before but the ack may have been lost: ack again.
-    if (this.seen.includes(messageId)) {
-      client.ack(topic, messageId);
-      return;
-    }
-
-    const { pairing, session } = relayStore.get();
-
-    if (pairing?.topic === topic) {
-      this.receivePairing(pairing, message);
-    } else if (session?.topic === topic) {
-      this.receiveSession(session, message);
-    } else {
-      return;
-    }
-
-    // Acked only after the message changed the stored state, so a reload in between gets it again.
-    this.seen.push(messageId);
-    if (this.seen.length > MAX_SEEN) {
-      this.seen.shift();
-    }
-    client.ack(topic, messageId);
-  }
-
-  private receivePairing(pairing: RelayPairing, message: string): void {
-    const pairingKey = hexToBytes(pairing.pairingKey);
-    let body: Record<string, unknown>;
-
-    try {
-      body = openRelayMessage(pairingKey, message) as Record<string, unknown>;
-    } catch {
-      return;
-    }
-
-    if (body?.type !== RelayMessageType.PAIR_RESPONSE || body.id !== pairing.id) {
-      return;
-    }
-
-    let response: DappResponse;
-
-    try {
-      response = parseResponse(body.response);
-    } catch {
-      return;
-    }
-
-    if (response.status === 'failure') {
-      relayStore.set(state => ({ ...state, pairing: null, error: response.error?.message ?? 'The wallet declined the connection' }));
-      completeResponse({ ...response, requestId: pairing.id });
-      return;
-    }
-
-    let key: Uint8Array;
-
-    try {
-      key = deriveSessionKey(hexToBytes(pairing.privateKey), base64UrlToBytes(String(body.publicKey)), pairingKey);
-    } catch {
-      relayStore.set(state => ({ ...state, pairing: null, error: 'The wallet sent an unusable key' }));
-      completeResponse(fail(pairing.id, 'The wallet sent an unusable key'));
-      return;
-    }
-
-    const now = Date.now();
-    const previous = relayStore.get().session;
-    const session: RelaySession = {
-      topic: relayTopicOf(key),
-      key: bytesToHex(key),
-      proposalId: pairing.id,
-      ...(pairing.chainId ? { chainId: pairing.chainId } : {}),
-      createdAt: now,
-      expiresAt: typeof body.expiresAt === 'number' ? Math.min(body.expiresAt, now + SESSION_TTL_MS) : now + SESSION_TTL_MS,
-    };
-
-    // The account arrives next as a `response` on the new session topic.
-    relayStore.set(state => ({ ...state, pairing: null, session, error: undefined }));
-
-    if (previous && previous.topic !== session.topic) {
-      this.sendSessionDelete(previous).catch(() => undefined);
-    }
-  }
-
-  private receiveSession(session: RelaySession, message: string): void {
-    let body: Record<string, unknown>;
-
-    try {
-      body = openRelayMessage(hexToBytes(session.key), message) as Record<string, unknown>;
-    } catch {
-      return;
-    }
-
-    if (body?.type === RelayMessageType.SESSION_DELETE) {
-      relayStore.set(state => (state.session?.topic === session.topic ? { ...state, session: null, error: 'The wallet ended the session' } : state));
-      return;
-    }
-
-    if (body?.type !== RelayMessageType.RESPONSE) {
-      return;
-    }
-
-    let response: DappResponse;
-
-    try {
-      response = parseResponse(body.response);
-    } catch {
-      return;
-    }
-
-    const isConnect = body.id === session.proposalId && response.requestId === session.proposalId;
-    const address = response.data?.address;
-
-    if (isConnect && response.status === 'success' && typeof address === 'string') {
-      relayStore.set(state =>
-        state.session?.topic === session.topic
-          ? {
-              ...state,
-              session: {
-                ...state.session,
-                address,
-                publicKey: response.data?.publicKey,
-                chainId: typeof response.data?.chainId === 'string' ? response.data.chainId : state.session.chainId,
-              },
-            }
-          : state,
-      );
-    }
-
-    completeResponse(response);
-  }
-
-  // Kept on the relay for the rest of the session plus the clock skew, as the wallet may end the session that much later.
-  private async sendSessionDelete(session: RelaySession): Promise<void> {
-    if (session.expiresAt <= Date.now()) {
-      return;
-    }
-
-    const body = { type: RelayMessageType.SESSION_DELETE, id: bytesToHex(randomKey()).slice(0, 32) };
-    const ttl = Math.min(ttlUntil(session.expiresAt + CLOCK_SKEW_MS), SESSION_TTL_MS / 1000);
-    await this.requireClient().publish(session.topic, sealRelayMessage(hexToBytes(session.key), body), ttl);
+  private publish(error: string | undefined): void {
+    this.error = error;
+    this.state = { ...(this.mobile?.getState() ?? IDLE), ...(error ? { error } : {}) };
+    this.listeners.forEach(listener => listener());
+    this.finishResumedConnect();
   }
 }
 

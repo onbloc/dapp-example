@@ -5,9 +5,8 @@ import { addHistory, historyStore, updateHistory, type HistoryStatus } from '@/f
 import { usePrefill } from '@/features/history/prefill.store';
 import { draftRequest, prepareRequest, recordRequest } from '@/features/mobile/mobile.service';
 import { dappSessionsStore, mobileSessionStore, mobileSettingsStore } from '@/features/mobile/mobile.store';
-import { isTransactionMethod } from '@/features/mobile/protocol';
-import { dappRelay } from '@/features/mobile/relay/relay.service';
-import { relayStore } from '@/features/mobile/relay/relay.store';
+import { dappRelay, isSubmitting, prepareRelayRequest } from '@/features/mobile/relay/relay.service';
+import { useRelay } from '@/features/mobile/relay/use-relay';
 import { useLaunchLink } from '@/features/mobile/use-launch-link';
 import { usePreparedRequest, visibleLinkError } from '@/features/mobile/use-prepared-request';
 import { stringify, toPlain, toSerializableError } from '@/lib/json';
@@ -37,9 +36,9 @@ export const ActionCard = ({ action }: { action: ActionDef }) => {
   const [busy, setBusy] = useState(false);
   const [showQr, setShowQr] = useState(false);
   const settings = useStore(mobileSettingsStore);
+  const relay = useRelay();
   const account = useStore(mobileSessionStore);
   const dappSessions = useStore(dappSessionsStore);
-  const relaySession = useStore(relayStore).session;
   const history = useStore(historyStore);
   // A relay answer arrives while the page stays open; the card follows its history entry.
   const [relayEntryId, setRelayEntryId] = useState<string | null>(null);
@@ -77,6 +76,19 @@ export const ActionCard = ({ action }: { action: ActionDef }) => {
   const prepared = usePreparedRequest(build, inputs);
   const launch = useLaunchLink(build, inputs);
 
+  // Checked apart from the deep link, whose callback a relay request does not use.
+  const relayReady = useMemo(() => {
+    if (action.kind !== 'deeplink') {
+      return false;
+    }
+    try {
+      prepareRelayRequest(action, values);
+      return true;
+    } catch {
+      return false;
+    }
+  }, [action, values, settings]);
+
   const invoke = async () => {
     if (action.kind !== 'invoke') {
       return;
@@ -109,25 +121,20 @@ export const ActionCard = ({ action }: { action: ActionDef }) => {
     window.location.href = request.url;
   };
 
-  const sendOverRelay = async () => {
+  const sendOverRelay = () => {
     if (action.kind !== 'deeplink') {
       return;
     }
-    setBusy(true);
     setOutcome(null);
     try {
-      const entry = await dappRelay.send(action, values);
-      setRelayEntryId(entry.id);
+      setRelayEntryId(dappRelay.send(action, values).id);
     } catch (error) {
-      setRelayEntryId(null);
       fail(error);
-    } finally {
-      setBusy(false);
     }
   };
 
   // The relay needs no deep link session.
-  const canRelay = Boolean(relaySession?.address) && draft?.ok === true && isTransactionMethod(draft.payload.method);
+  const canRelay = relay.account !== null && relayReady;
   const linkError = draft?.ok ? visibleLinkError(prepared, canRelay) : null;
   const shown: Outcome | null = relayEntry
     ? { status: relayEntry.status, data: relayEntry.result ?? 'Sent over the relay. Approve it in Adena Mobile…' }
@@ -179,8 +186,13 @@ export const ActionCard = ({ action }: { action: ActionDef }) => {
               Open in Adena
             </Button>
             {canRelay && (
-              <Button variant="secondary" size="lg" icon={<PhoneIcon />} loading={busy} onClick={sendOverRelay}>
+              <Button variant="secondary" size="lg" icon={<PhoneIcon />} disabled={isSubmitting(relay)} onClick={sendOverRelay}>
                 Send over relay
+              </Button>
+            )}
+            {relayEntry?.status === 'pending' && relay.walletLink && (
+              <Button variant="ghost" size="sm" icon={<ExternalIcon />} onClick={() => dappRelay.openWallet()}>
+                Open Adena
               </Button>
             )}
             {prepared?.ok && <CopyButton text={prepared.url} label="Copy link" />}

@@ -23,7 +23,9 @@ describe('chat transaction proposal', () => {
 
   it.each([
     { type: 'ai', content: 'CONFIRM', artifact },
-    { ...tool, name: 'gno_read' },
+    { ...tool, status: 'error' },
+    { ...tool, artifact: { structured_content: artifact } },
+    { ...tool, artifact: { ...artifact, kind: 'quote' } },
     { ...tool, artifact: { ...artifact, expires_at: '2000-01-01T00:00:00Z' } },
     { ...tool, artifact: { ...artifact, from_address: recipient } },
     { ...tool, artifact: { ...artifact, chain_id: 'gnoland-1' } },

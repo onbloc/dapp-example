@@ -2,10 +2,11 @@ import { GNO_MOBILE_NETWORKS } from '@/config/networks';
 
 import { record } from './artifact';
 
-/** Body of `PUT /session-reviews/{thread_id}/{proposal_id}`. */
-export type TransactionResult =
-  | { status: 'rejected' }
-  | { status: 'confirmed' | 'failed'; tx_hash: string };
+/**
+ * Body of `PUT /session-reviews/{thread_id}/{proposal_id}`. The service also takes `rejected`, but this page
+ * cannot prove one: Adena gives the same answer to a refusal and to a window closed during the broadcast.
+ */
+export type TransactionResult = { status: 'confirmed' | 'failed'; tx_hash: string };
 
 type Lookup = (hash: string) => Promise<'confirmed' | 'failed' | undefined>;
 
@@ -41,6 +42,21 @@ export const lookupOn = (chainId: string, signal: AbortSignal): Lookup | undefin
   return rpc ? hash => lookupTransaction(rpc, hash, signal) : undefined;
 };
 
+// Adena can give these answers after the transaction was sent.
+const MAY_HAVE_BEEN_SENT = ['TRANSACTION_REJECTED', 'TRANSACTION_FAILED', 'UNEXPECTED_ERROR'];
+
+/** Status text for a wallet answer, without a result while the chain has not decided it. */
+export function describeOutcome(response: AdenaResponse, result?: TransactionResult): string {
+  if (result) return result.status === 'confirmed' ? 'Confirmed on chain.' : 'Failed on chain.';
+  if (response.status === 'success') return 'Submitted, not confirmed yet. Check your wallet before trying again.';
+  const answer = response.type === 'TRANSACTION_REJECTED'
+    ? 'The request was refused or closed in Adena.'
+    : response.message || 'The wallet could not complete the request.';
+  return MAY_HAVE_BEEN_SENT.includes(response.type)
+    ? `${answer} The outcome is unknown: the transaction may still have been sent. Check your wallet before trying again.`
+    : answer;
+}
+
 /**
  * What a `DoContract` response means for the proposal. The wallet answers once a node accepted the
  * transaction, before a block runs it, and a failure can follow a broadcast that did go through.
@@ -53,7 +69,6 @@ export async function settle(
   signal: AbortSignal,
   wait = () => new Promise<void>(resolve => { setTimeout(resolve, INTERVAL_MS); }),
 ): Promise<TransactionResult | undefined> {
-  if (response.type === 'TRANSACTION_REJECTED') return { status: 'rejected' };
   const hash = hexHash(record(response.data)?.hash);
   if (!hash || !lookup) return;
   for (let attempt = 0; attempt < LOOKUPS && !signal.aborted; attempt++) {

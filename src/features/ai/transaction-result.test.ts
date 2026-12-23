@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
 
-import { hexHash, lookupOn, lookupTransaction, settle } from './transaction-result';
+import { describeOutcome, hexHash, lookupOn, lookupTransaction, settle } from './transaction-result';
 
 const base64 = 'l39ALTl6RaGk56jZR+QY9JsvSGBpsc22urxOTBJxjD0=';
 const hex = '977f402d397a45a1a4e7a8d947e418f49b2f486069b1cdb6babc4e4c12718c3d';
@@ -39,10 +39,21 @@ it('only looks on a network with a known RPC', () => {
   expect(lookupOn('dev', signal)).toBeUndefined();
 });
 
-it('reports a refusal without asking the chain', async () => {
-  const lookup = vi.fn();
-  await expect(settle(response('TRANSACTION_REJECTED'), lookup, signal, wait)).resolves.toEqual({ status: 'rejected' });
+it('does not report a refusal, which Adena cannot tell from a window closed during the broadcast', async () => {
+  const lookup = vi.fn().mockResolvedValue('confirmed');
+  await expect(settle(response('TRANSACTION_REJECTED', {}), lookup, signal, wait)).resolves.toBeUndefined();
   expect(lookup).not.toHaveBeenCalled();
+  await expect(settle(response('TRANSACTION_REJECTED', { hash: hex }), lookup, signal, wait)).resolves.toEqual({ status: 'confirmed', tx_hash: hex });
+});
+
+it('says that the outcome is unknown whenever the transaction may have been sent', () => {
+  for (const type of ['TRANSACTION_REJECTED', 'TRANSACTION_FAILED', 'UNEXPECTED_ERROR']) {
+    expect(describeOutcome(response(type))).toMatch(/outcome is unknown.*Check your wallet/);
+  }
+  expect(describeOutcome({ ...response('WALLET_LOCKED'), message: 'Adena is Locked.' })).toBe('Adena is Locked.');
+  expect(describeOutcome(response('TRANSACTION_SUCCESS'))).toContain('not confirmed yet');
+  expect(describeOutcome(response('TRANSACTION_REJECTED'), { status: 'confirmed', tx_hash: hex })).toBe('Confirmed on chain.');
+  expect(describeOutcome(response('TRANSACTION_SUCCESS'), { status: 'failed', tx_hash: hex })).toBe('Failed on chain.');
 });
 
 it.each(['confirmed', 'failed'] as const)('takes %s from the chain, whatever the wallet answered', async status => {

@@ -8,12 +8,12 @@ import { Button } from '@/ui/Button';
 
 import { type ChatSession, connect, conversationText, errorMessage, type PromptSuggestions, runContext, serviceUrl, SessionEnded } from './ai.service';
 import { Answer } from './Answer';
-import { formatUnits, record } from './artifact';
+import { formatUnits } from './artifact';
 import { Card } from './Card';
 import { readCard } from './cards';
 import { isAnswering, type ProgressStep, readProgress } from './progress';
 import { readProposal, requestProposal, type Proposal } from './proposal';
-import { hexHash, lookupOn, settle } from './transaction-result';
+import { describeOutcome, lookupOn, settle } from './transaction-result';
 import './ai.css';
 
 interface ConversationProps {
@@ -111,13 +111,10 @@ function Conversation({ session, newChat, signOut }: ConversationProps) {
     }
   }
 
-  async function followResult(response: AdenaResponse, answer: string, show: (status: string) => void, proposalId: string, thread?: string) {
-    if (response.status === 'success') show('Submitted. Checking the chain…');
+  async function followResult(response: AdenaResponse, show: (status: string) => void, proposalId: string, thread?: string) {
+    show(response.status === 'success' ? 'Submitted. Checking the chain…' : describeOutcome(response));
     const result = await settle(response, lookupOn(session.chainId, session.signal), session.signal);
-    if (result?.status === 'confirmed') show('Confirmed on chain.');
-    else if (result?.status === 'failed') show('Failed on chain.');
-    else if (response.status === 'success') show('Submitted, not confirmed yet. Check your wallet before trying again.');
-    else if (!result && hexHash(record(response.data)?.hash)) show(`${answer} It may still have been sent. Check your wallet before trying again.`);
+    show(describeOutcome(response, result));
     // Only a record for the service: a failure must not hide what happened to the transaction.
     if (result && thread) await session.reportResult(thread, proposalId, result).catch(console.warn);
   }
@@ -131,10 +128,8 @@ function Conversation({ session, newChat, signOut }: ConversationProps) {
     setApproving(true);
     try {
       const response = await requestProposal(adena(), session, proposal);
-      const answer = response.status === 'success' ? 'Submitted.' : response.message || 'Wallet request was cancelled or rejected.';
-      show(answer);
       // Runs on its own, so the chat stays usable while the chain is checked.
-      void followResult(response, answer, show, proposal.id, thread);
+      void followResult(response, show, proposal.id, thread);
     } catch (cause) {
       if (cause instanceof SessionEnded) fail(cause);
       show(errorMessage(cause));

@@ -4,7 +4,6 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { DeepLinkAction } from '@/core/action';
 import { ActionCard } from '@/features/actions/ActionCard';
-import { addHistory, historyStore } from '@/features/history/history.store';
 
 import { MOBILE_ACTION_GROUPS } from '../actions';
 import { RelayStepCard } from '../MobileExamplePage';
@@ -17,13 +16,12 @@ vi.mock('./use-relay', () => ({ useRelay: () => relay.state }));
 const send = MOBILE_ACTION_GROUPS.flatMap(group => group.actions).find(item => item.id === 'mobile-send') as DeepLinkAction;
 const action: DeepLinkAction = { ...send, defaults: { ...send.defaults, from: ADDRESS, to: ADDRESS, amount: '1' } };
 
-const requested = (actionId: string, sent: boolean) => {
-  addHistory({ platform: 'mobile', actionId, title: 'Send', values: {}, status: 'pending', requestId: 'sdk-0' });
+// No history entry goes with it: the user can remove that one at any time.
+const requested = (sent: boolean) => {
   relay.state = { ...relay.state, requests: [{ id: 'sdk-0', method: 'sign-and-broadcast', expiresAt: 1, sent }] };
 };
 
 beforeEach(() => {
-  historyStore.set([]);
   relay.state = {
     status: 'connected',
     account: { address: ADDRESS, publicKey: 'cHVi', chainId: 'dev.gnoswap', expiresAt: 1 },
@@ -47,20 +45,15 @@ describe.each([
 
   it('is disabled until the relay holds the request', () => {
     expect(isDisabled()).toBe(false);
-    requested(action.id, false);
+    requested(false);
     expect(isDisabled()).toBe(true);
-    requested(action.id, true);
+    requested(true);
     expect(isDisabled()).toBe(false);
   });
 
   it('is enabled again once the request failed', () => {
-    requested(action.id, false);
+    requested(false);
     relay.state = { ...relay.state, requests: [] };
-    expect(isDisabled()).toBe(false);
-  });
-
-  it('ignores a request of another card', () => {
-    requested('another-action', false);
     expect(isDisabled()).toBe(false);
   });
 });

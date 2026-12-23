@@ -186,7 +186,7 @@ export const ActionCard = ({ action }: { action: ActionDef }) => {
               Open in Adena
             </Button>
             {canRelay && (
-              <Button variant="secondary" size="lg" icon={<PhoneIcon />} loading={isSubmitting(relay, history, action.id)} onClick={sendOverRelay}>
+              <Button variant="secondary" size="lg" icon={<PhoneIcon />} disabled={isSubmitting(relay)} onClick={sendOverRelay}>
                 Send over relay
               </Button>
             )}

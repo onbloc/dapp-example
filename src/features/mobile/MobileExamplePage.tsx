@@ -216,7 +216,7 @@ export const RelayStepCard = ({ action, address }: RelayStepCardProps) => {
       {addressError ? <p className="empty">{addressError}</p> : <p className="hint">Approve it in Adena Mobile, which opens on this phone or gets a push notification.</p>}
       {error && <p className="inline-error">{error}</p>}
       <div className="card-actions">
-        <Button variant="primary" size="lg" icon={<PhoneIcon />} disabled={Boolean(addressError)} loading={isSubmitting(relay, history, action.id)} onClick={send}>
+        <Button variant="primary" size="lg" icon={<PhoneIcon />} disabled={Boolean(addressError) || isSubmitting(relay)} onClick={send}>
           Send over relay
         </Button>
         {entry?.status === 'pending' && relay.walletLink && (

@@ -180,6 +180,18 @@ describe('relay requests', () => {
     expect(historyStore.get()).toMatchObject([{ status: 'success', result: { data: { hash: 'HASH' } } }]);
   });
 
+  it('refuses another request until the relay holds the first, also without its history entry', () => {
+    service.send(send, sendValues);
+    historyStore.set([]);
+    expect(() => service.send(send, sendValues)).toThrow(/still being sent/);
+    expect(mobiles[0].calls).toHaveLength(1);
+    expect(historyStore.get()).toEqual([]);
+
+    mobiles[0].set({ ...mobiles[0].state, requests: mobiles[0].state.requests.map(request => ({ ...request, sent: true })) });
+    service.send(send, sendValues);
+    expect(mobiles[0].calls).toHaveLength(2);
+  });
+
   it('sends a message to sign', async () => {
     const sign = action('mobile-sign-arbitrary');
     service.send(sign, { ...sign.defaults, signer: 'g1wallet' });

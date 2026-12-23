@@ -4,6 +4,9 @@ import { Button } from '@/ui/Button';
 import { formatUnits } from './artifact';
 import type { Proposal } from './proposal';
 
+export const proposalTitle = (proposal: Proposal) =>
+  proposal.messages.length > 1 ? `${proposal.messages.length} actions` : proposal.messages[0].type === '/bank.MsgSend' ? 'Send funds' : 'Contract call';
+
 interface ProposalCardProps {
   proposal: Proposal;
   /** What happened after it was handed to the wallet. It cannot be reviewed again. */
@@ -17,7 +20,7 @@ export function ProposalCard({ proposal, status, busy, onReview }: ProposalCardP
     <header className="ai-proposal-header">
       <div>
         <p>Transaction proposal</p>
-        <h3>{proposal.messages.length > 1 ? `${proposal.messages.length} actions` : proposal.messages[0].type === '/bank.MsgSend' ? 'Send funds' : 'Contract call'}</h3>
+        <h3>{proposalTitle(proposal)}</h3>
       </div>
       <span className="ai-proposal-tags">
         {proposal.verification && <Badge tone="success">Simulated</Badge>}

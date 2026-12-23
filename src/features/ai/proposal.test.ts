@@ -69,6 +69,12 @@ describe('chat transaction proposal', () => {
   });
 });
 
+it('treats a lost wallet answer as a request that may have been sent', async () => {
+  const wallet = { DoContract: async () => { throw new Error('Extension context invalidated.'); } } as unknown as AdenaProvider;
+  await expect(requestProposal(wallet, { checkWallet: async () => {} }, readProposal(tool, session)!))
+    .resolves.toMatchObject({ status: 'failure', type: 'UNEXPECTED_ERROR', message: 'Extension context invalidated.' });
+});
+
 describe('proposal placement', () => {
   const human = { type: 'human', content: 'Send' };
   const answer = { type: 'ai', content: 'Ready' };

@@ -1,6 +1,6 @@
 import type { Message } from '@langchain/langgraph-sdk';
 import { useStream } from '@langchain/langgraph-sdk/react';
-import { useEffect, useRef, useState } from 'react';
+import { type ReactNode, useEffect, useRef, useState } from 'react';
 
 import { adena } from '@/features/web/adena';
 import { Badge } from '@/ui/Badge';
@@ -12,17 +12,20 @@ import { Card } from './Card';
 import { readCard } from './cards';
 import { isAnswering, type ProgressStep, readProgress } from './progress';
 import { placeProposals, type Proposal, requestProposal } from './proposal';
-import { ProposalCard } from './ProposalCard';
-import { followResult, lookupOn } from './transaction-result';
+import { OutcomeNotice, type Unresolved } from './OutcomeNotice';
+import { ProposalCard, proposalTitle } from './ProposalCard';
+import { followResult, lookupOn, type Outcome } from './transaction-result';
 import './ai.css';
 
 interface ConversationProps {
   session: ChatSession;
+  notice: ReactNode;
+  onOutcome(proposal: Proposal, outcome: Outcome): void;
   newChat(): void;
   signOut(reason?: string): void;
 }
 
-function Conversation({ session, newChat, signOut }: ConversationProps) {
+function Conversation({ session, notice, onOutcome, newChat, signOut }: ConversationProps) {
   const [draft, setDraft] = useState('');
   const [suggestions, setSuggestions] = useState<PromptSuggestions>();
   const [error, setError] = useState('');
@@ -106,7 +109,10 @@ function Conversation({ session, newChat, signOut }: ConversationProps) {
   async function approve(proposal: Proposal) {
     if (busy || walletPending.current || walletStatus[proposal.id]) return;
     const thread = threadId.current;
-    const show = (status: string) => setWalletStatus(previous => ({ ...previous, [proposal.id]: status }));
+    const show = (outcome: Outcome) => {
+      setWalletStatus(previous => ({ ...previous, [proposal.id]: outcome.text }));
+      onOutcome(proposal, outcome);
+    };
     walletPending.current = true;
     setHandedOver(previous => ({ ...previous, [proposal.id]: proposal }));
     setApproving(true);
@@ -121,7 +127,7 @@ function Conversation({ session, newChat, signOut }: ConversationProps) {
       });
     } catch (cause) {
       if (cause instanceof SessionEnded) fail(cause);
-      show(errorMessage(cause));
+      show({ text: errorMessage(cause), unresolved: false });
     } finally {
       walletPending.current = false;
       setApproving(false);
@@ -169,6 +175,7 @@ function Conversation({ session, newChat, signOut }: ConversationProps) {
         ? <Button size="sm" variant="ghost" disabled={busy} onClick={() => selectPrompt(suggestions.ad?.prompt ?? '')}>Sponsored: {suggestions.ad.title}</Button>
         : <small>Sponsored: {suggestions.ad.title}</small>)}
     </div> : null}
+    {notice}
     <form onSubmit={event => { event.preventDefault(); void send(); }}>
       <textarea ref={input} aria-label="Question" rows={3} placeholder="Ask about your wallet or network" value={draft} disabled={busy} onChange={event => setDraft(event.target.value)} />
       {stream.isLoading
@@ -183,8 +190,21 @@ export default function AiPage() {
   const [conversation, setConversation] = useState(0);
   const [connecting, setConnecting] = useState(false);
   const [error, setError] = useState('');
+  // Kept here, so a new chat or signing out does not hide that a transaction may have been sent.
+  const [unresolved, setUnresolved] = useState<Unresolved>({});
   const lifetime = useRef<AbortController | null>(null);
   useEffect(() => () => lifetime.current?.abort(), []);
+
+  function dismiss(id: string) {
+    setUnresolved(({ [id]: _, ...rest }) => rest);
+  }
+
+  function onOutcome(proposal: Proposal, { text, unresolved: open }: Outcome) {
+    if (open) setUnresolved(previous => ({ ...previous, [proposal.id]: { title: proposalTitle(proposal), text } }));
+    else dismiss(proposal.id);
+  }
+
+  const notice = <OutcomeNotice unresolved={unresolved} onDismiss={dismiss} />;
 
   function signOut(reason = '') {
     lifetime.current?.abort();
@@ -229,8 +249,9 @@ export default function AiPage() {
         <p>Explore Gno.land or ask for a transaction proposal. Only you can approve and submit a transaction in Adena.</p>
       </section>
       <section className="ai-panel" aria-label="Wallet chat">
-        {session ? <Conversation key={conversation} session={session} newChat={() => setConversation(n => n + 1)} signOut={signOut} /> : (
+        {session ? <Conversation key={conversation} session={session} notice={notice} onOutcome={onOutcome} newChat={() => setConversation(n => n + 1)} signOut={signOut} /> : (
           <div className="ai-intro">
+            {notice}
             <h2>Sign in with Adena</h2>
             <p>Connect the browser extension and sign a message to prove wallet ownership. No transaction or gas fee is involved.</p>
             {location.protocol !== 'https:' ? <p>Run <code>npm run dev:https</code> and open the HTTPS address to sign in.</p>

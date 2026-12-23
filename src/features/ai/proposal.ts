@@ -82,8 +82,13 @@ export function placeProposals(messages: unknown[], wallet: { address: string; c
   return { placed, unplaced: Object.values(handedOver).filter(({ id }) => !seen.has(id)) };
 }
 
-export async function requestProposal(wallet: AdenaProvider, session: { checkWallet(): Promise<void> }, proposal: Proposal) {
+export async function requestProposal(wallet: AdenaProvider, session: { checkWallet(): Promise<void> }, proposal: Proposal): Promise<AdenaResponse> {
   await session.checkWallet();
   if (proposal.expires_at <= Date.now()) throw new Error('Transaction proposal expired. Ask for a new proposal.');
-  return wallet.DoContract({ messages: proposal.messages, gasFee: 1, gasWanted: 3_000_000 });
+  try {
+    return await wallet.DoContract({ messages: proposal.messages, gasFee: 1, gasWanted: 3_000_000 });
+  } catch (cause) {
+    // The request reached the wallet, so a lost answer says nothing about the transaction.
+    return { code: 0, status: 'failure', type: 'UNEXPECTED_ERROR', message: cause instanceof Error ? cause.message : '', data: null };
+  }
 }

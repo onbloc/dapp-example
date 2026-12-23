@@ -3,10 +3,12 @@ import { useCallback, useMemo, useState } from 'react';
 import type { ActionDef, FormValues } from '@/core/action';
 import { addHistory, historyStore, updateHistory, type HistoryStatus } from '@/features/history/history.store';
 import { usePrefill } from '@/features/history/prefill.store';
-import { prepareRequest, recordRequest } from '@/features/mobile/mobile.service';
-import { mobileSettingsStore } from '@/features/mobile/mobile.store';
+import { draftRequest, prepareRequest, recordRequest } from '@/features/mobile/mobile.service';
+import { dappSessionsStore, mobileSessionStore, mobileSettingsStore } from '@/features/mobile/mobile.store';
 import { dappRelay, prepareRelayRequest } from '@/features/mobile/relay/relay.service';
 import { useRelay } from '@/features/mobile/relay/use-relay';
+import { useLaunchLink } from '@/features/mobile/use-launch-link';
+import { usePreparedRequest, visibleLinkError } from '@/features/mobile/use-prepared-request';
 import { stringify, toPlain, toSerializableError } from '@/lib/json';
 import { useStore } from '@/lib/use-store';
 import { Badge } from '@/ui/Badge';
@@ -16,7 +18,7 @@ import { CopyButton } from '@/ui/CopyButton';
 import { Field } from '@/ui/Field';
 import { ExternalIcon, PhoneIcon, PlayIcon, QrIcon } from '@/ui/icons';
 
-import { QrCode } from './QrCode';
+import { CONNECT_QR_CAPTION, QrCode } from './QrCode';
 import { TemplatePanel } from './TemplatePanel';
 
 interface Outcome {
@@ -35,6 +37,8 @@ export const ActionCard = ({ action }: { action: ActionDef }) => {
   const [showQr, setShowQr] = useState(false);
   const settings = useStore(mobileSettingsStore);
   const relay = useRelay();
+  const account = useStore(mobileSessionStore);
+  const dappSessions = useStore(dappSessionsStore);
   const history = useStore(historyStore);
   // A relay answer arrives while the page stays open; the card follows its history entry.
   const [relayEntryId, setRelayEntryId] = useState<string | null>(null);
@@ -56,16 +60,21 @@ export const ActionCard = ({ action }: { action: ActionDef }) => {
   };
 
   // A deep link is rebuilt on every edit so the preview, copy and QR always match the inputs.
-  const prepared = useMemo(() => {
+  const draft = useMemo(() => {
     if (action.kind !== 'deeplink') {
       return null;
     }
     try {
-      return { ok: true as const, ...prepareRequest(action, values) };
+      return { ok: true as const, payload: draftRequest(action, values) };
     } catch (error) {
       return { ok: false as const, error: error instanceof Error ? error.message : String(error) };
     }
   }, [action, values, settings]);
+  // The link also needs the session of the signing account.
+  const build = action.kind === 'deeplink' && draft?.ok ? () => prepareRequest(action, values) : null;
+  const inputs = [action, values, settings, account, dappSessions];
+  const prepared = usePreparedRequest(build, inputs);
+  const launch = useLaunchLink(build, inputs);
 
   // Checked apart from the deep link, whose callback a relay request does not use.
   const relayReady = useMemo(() => {
@@ -100,19 +109,16 @@ export const ActionCard = ({ action }: { action: ActionDef }) => {
     }
   };
 
+  // Synchronous up to the navigation: the link was prepared before the click.
   const openDeepLink = () => {
-    if (action.kind !== 'deeplink') {
+    // A request id is opened once, so a callback matches exactly one history entry.
+    const request = action.kind === 'deeplink' ? launch.take() : null;
+    if (action.kind !== 'deeplink' || !request) {
       return;
     }
-    try {
-      // A fresh request id per launch, so a callback matches exactly one history entry.
-      const request = prepareRequest(action, values);
-      recordRequest(action, values, request);
-      setOutcome({ status: 'pending', data: 'Waiting for the wallet to call back…' });
-      window.location.href = request.url;
-    } catch (error) {
-      fail(error);
-    }
+    recordRequest(action, values, request);
+    setOutcome({ status: 'pending', data: 'Waiting for the wallet to call back…' });
+    window.location.href = request.url;
   };
 
   const sendOverRelay = () => {
@@ -127,7 +133,9 @@ export const ActionCard = ({ action }: { action: ActionDef }) => {
     }
   };
 
+  // The relay needs no deep link session.
   const canRelay = relay.account !== null && relayReady;
+  const linkError = draft?.ok ? visibleLinkError(prepared, canRelay) : null;
   const shown: Outcome | null = relayEntry
     ? { status: relayEntry.status, data: relayEntry.result ?? 'Sent over the relay. Approve it in Adena Mobile…' }
     : outcome;
@@ -164,7 +172,8 @@ export const ActionCard = ({ action }: { action: ActionDef }) => {
 
       {action.kind === 'invoke' && action.preview && <CodeBlock title="Request" code={safePreview(() => action.preview!(values))} />}
 
-      {prepared && (prepared.ok ? <CodeBlock title="Payload" code={stringify(prepared.payload)} /> : <p className="inline-error">{prepared.error}</p>)}
+      {draft && (draft.ok ? <CodeBlock title="Payload" code={stringify(prepared?.ok ? prepared.payload : draft.payload)} /> : <p className="inline-error">{draft.error}</p>)}
+      {linkError && <p className="inline-error">{linkError}</p>}
 
       <div className="card-actions">
         {action.kind === 'invoke' ? (
@@ -173,7 +182,7 @@ export const ActionCard = ({ action }: { action: ActionDef }) => {
           </Button>
         ) : (
           <>
-            <Button variant="primary" size="lg" icon={<ExternalIcon />} disabled={!prepared?.ok} onClick={() => (setRelayEntryId(null), openDeepLink())}>
+            <Button variant="primary" size="lg" icon={<ExternalIcon />} disabled={!launch.ready} onClick={() => (setRelayEntryId(null), openDeepLink())}>
               Open in Adena
             </Button>
             {canRelay && (
@@ -196,7 +205,7 @@ export const ActionCard = ({ action }: { action: ActionDef }) => {
         )}
       </div>
 
-      {showQr && prepared?.ok && <QrCode value={prepared.url} />}
+      {showQr && prepared?.ok && <QrCode value={prepared.url} caption={prepared.payload.method === 'connect' ? CONNECT_QR_CAPTION : undefined} />}
 
       {shown && <CodeBlock title={shown.status === 'pending' ? 'Pending' : shown.status === 'success' ? 'Response' : 'Error'} code={stringify(shown.data)} tone={shown.status} />}
     </article>

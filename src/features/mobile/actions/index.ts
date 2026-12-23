@@ -6,7 +6,7 @@ import { parseJson } from '@/lib/json';
 
 import { mobileSessionStore } from '../mobile.store';
 import { gnotToGnsSwapTemplate } from '../templates/gnoswap-swap';
-import { assertMessages, validateSignArbitrary, type GnoMessage, type TransactionMethod, type TransactionParams } from '../protocol';
+import { assertMessages, isSignerField, validateSignArbitrary, type GnoMessage, type TransactionMethod, type TransactionParams } from '../protocol';
 
 const DEFAULT_NETWORK = GNO_MOBILE_NETWORKS[0];
 
@@ -67,10 +67,10 @@ const signMessage: DeepLinkAction = {
   group: 'account',
   title: 'Sign Message',
   description:
-    'sign-arbitrary: signs a text message in the gno sign-data format, with the callback origin bound in. Needs a connected site, an https callback and an expiry. Over the relay the origin is adena-relay://<host> instead.',
+    'sign-arbitrary: signs a text message in the gno sign-data format, with the callback origin bound in. Needs a connected account, an https callback and an expiry. Include a one-time server nonce in the message so a signature cannot be reused. Over the relay it needs no callback, and the origin is adena-relay://<host> instead.',
   fields: [
     { name: 'signer', label: 'Signer', mono: true, placeholder: 'g1...', resolver: useConnected },
-    { name: 'data', label: 'Message', type: 'textarea', hint: 'Up to 4096 UTF-8 bytes; line feeds are allowed, other control characters are not.' },
+    { name: 'data', label: 'Message', type: 'textarea', hint: 'Add a one-time nonce issued by your server. Up to 4096 UTF-8 bytes; line feeds are allowed, other control characters are not.' },
     { name: 'purpose', label: 'Purpose', mono: true, placeholder: 'auth/SignIn', hint: '1-64 ASCII letters, digits or . _ / -' },
   ],
   defaults: { signer: '', data: 'Sign in to Adena dApp Example', purpose: 'auth/SignIn' },
@@ -136,13 +136,11 @@ const SAMPLE_MESSAGES = JSON.stringify(
   2,
 );
 
-const SIGNER_FIELDS = ['caller', 'from_address', 'creator'];
-
 // Replaces every signer field so the transaction is signed by the connected account.
 const withSigner = (messages: GnoMessage[], signer: string): GnoMessage[] =>
   messages.map(message => ({
     ...message,
-    value: Object.fromEntries(Object.entries(message.value ?? {}).map(([key, value]) => [key, SIGNER_FIELDS.includes(key) ? signer : value])),
+    value: Object.fromEntries(Object.entries(message.value ?? {}).map(([key, value]) => [key, isSignerField(key) ? signer : value])),
   }));
 
 const multiMessage: DeepLinkAction = {
@@ -210,6 +208,6 @@ const rawDocument: DeepLinkAction = {
 };
 
 export const MOBILE_ACTION_GROUPS: ActionGroup[] = [
-  { id: 'account', title: 'Account', description: 'Connect first: transaction and sign requests from an unconnected site are rejected.', actions: [connect, signMessage] },
+  { id: 'account', title: 'Account', description: 'Connect first: transaction and sign requests are authenticated with the session the Connect response returns.', actions: [connect, signMessage] },
   { id: 'transaction', title: 'Transactions', actions: [sendToken, callRealm, multiMessage, rawDocument] },
 ];

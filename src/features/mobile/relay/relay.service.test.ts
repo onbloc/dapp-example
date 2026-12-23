@@ -186,11 +186,11 @@ describe('relay requests', () => {
     expect(mobiles[0].calls[0]).toMatchObject(['sign-arbitrary', { signer: 'g1wallet', purpose: 'auth/SignIn' }, { expiresInMs: 600_000 }]);
   });
 
-  it('needs no deep-link callback', () => {
+  it('needs no deep-link callback or session', async () => {
     mobileSettingsStore.set(settings => ({ ...settings, callback: '' }));
     const sign = action('mobile-sign-arbitrary');
     const values = { ...sign.defaults, signer: 'g1wallet' };
-    expect(() => prepareRequest(sign, values)).toThrow(/callback/i);
+    await expect(prepareRequest(sign, values)).rejects.toThrow(/callback/i);
     expect(prepareRelayRequest(sign, values)).toMatchObject({ body: { method: 'sign-arbitrary' }, expiresInMs: 600_000 });
     expect(service.send(sign, values)).toMatchObject({ status: 'pending' });
   });

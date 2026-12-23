@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router';
 
 import type { DeepLinkAction } from '@/core/action';
@@ -15,16 +15,29 @@ import { CodeBlock } from '@/ui/CodeBlock';
 import { CopyButton } from '@/ui/CopyButton';
 import { ExternalIcon, PhoneIcon } from '@/ui/icons';
 
-import { QrCode } from '../actions/QrCode';
+import { CONNECT_QR_CAPTION, QrCode } from '../actions/QrCode';
 import { CallbackBanner, useWalletCallback } from './MobilePage';
-import { prepareRequest, recordRequest } from './mobile.service';
-import { mobileSessionStore } from './mobile.store';
-import { RESPONSE_PARAM, type GnoMessage } from './protocol';
-import { ADDRESS_PARAM, CHAIN_PARAM, isGnoAddress, MODE_PARAM, QUICK_CHAINS, quickPageUrl, resolveQuickChain, resolveQuickMode } from './quick-links';
+import { forgetAccount, prepareRequest, recordRequest } from './mobile.service';
+import { dappSessionsStore, mobileSessionStore, mobileSettingsStore } from './mobile.store';
+import type { GnoMessage, LinkBase } from './protocol';
+import {
+  ADDRESS_PARAM,
+  CHAIN_PARAM,
+  isGnoAddress,
+  LINK_PARAM,
+  MODE_PARAM,
+  QUICK_CHAINS,
+  quickPageUrl,
+  resolveLinkBase,
+  resolveQuickChain,
+  resolveQuickMode,
+} from './quick-links';
 import { RelayCard } from './relay/RelayCard';
 import { dappRelay } from './relay/relay.service';
 import { useRelay } from './relay/use-relay';
 import { buildGnotToGnsSwap, GNOSWAP } from './templates/gnoswap-swap';
+import { useLaunchLink } from './use-launch-link';
+import { usePreparedRequest } from './use-prepared-request';
 
 export const QUICK_RECIPIENT = 'g1ffzxha57dh0qgv9ma5v393ur0zexfvp6lsjpae';
 const ONE_GNOT_UGNOT = '1000000';
@@ -98,39 +111,46 @@ interface StepCardProps {
   chainId: string;
   address: string;
   returnToPage: boolean;
+  linkBase: LinkBase;
 }
 
-const StepCard = ({ action, chainId, address, returnToPage }: StepCardProps) => {
+const StepCard = ({ action, chainId, address, returnToPage, linkBase }: StepCardProps) => {
   const needsAddress = action.id !== 'quick-connect';
   const values = useMemo(() => ({ address }), [address]);
   const overrides = useMemo(() => {
     // Connect returns the address; a broadcast returns here only when asked to.
-    const callback = !needsAddress ? quickPageUrl({ [CHAIN_PARAM]: chainId }) : returnToPage ? quickPageUrl({ [CHAIN_PARAM]: chainId, [ADDRESS_PARAM]: address }) : '';
-    return { callback, expiresInMinutes: EXPIRES_IN_MINUTES };
-  }, [needsAddress, returnToPage, chainId, address]);
+    const page = { [CHAIN_PARAM]: chainId, [LINK_PARAM]: linkBase === 'https' ? linkBase : '' };
+    const callback = !needsAddress ? quickPageUrl(page) : returnToPage ? quickPageUrl({ ...page, [ADDRESS_PARAM]: address }) : '';
+    return { callback, expiresInMinutes: EXPIRES_IN_MINUTES, linkBase };
+  }, [needsAddress, returnToPage, chainId, address, linkBase]);
 
   const tick = useRotation();
 
-  const prepared = useMemo(() => {
-    if (needsAddress && !address) {
-      return { ok: false as const, error: 'Connect first, or enter the account address above.' };
-    }
-    if (needsAddress && !isGnoAddress(address)) {
-      return { ok: false as const, error: `${address} is not a valid g1 address.` };
-    }
-    try {
-      return { ok: true as const, ...prepareRequest(action, values, overrides) };
-    } catch (error) {
-      return { ok: false as const, error: error instanceof Error ? error.message : String(error) };
-    }
-    // tick only forces a new request id and expiry.
-  }, [action, values, overrides, needsAddress, address, tick]);
+  const settings = useStore(mobileSettingsStore);
+  const account = useStore(mobileSessionStore);
+  const dappSessions = useStore(dappSessionsStore);
+  const inputError = !needsAddress
+    ? null
+    : !address
+      ? 'Connect first, or enter the account address above.'
+      : !isGnoAddress(address)
+        ? `${address} is not a valid g1 address.`
+        : null;
+  const build = useCallback(() => prepareRequest(action, values, overrides), [action, values, overrides]);
+  // tick only forces a new request id and expiry.
+  const inputs = [build, inputError, settings, account, dappSessions];
+  const built = usePreparedRequest(inputError ? null : build, inputs, tick);
+  const launch = useLaunchLink(inputError ? null : build, inputs);
+  const prepared = inputError ? { ok: false as const, error: inputError } : (built ?? { ok: false as const, error: 'Preparing the request…' });
 
+  // Synchronous up to the navigation: the link was prepared before the click.
   const open = () => {
-    // A fresh request id per launch, so the callback matches exactly one history entry.
-    const request = prepareRequest(action, values, overrides);
-    recordRequest(action, values, request);
-    window.location.href = request.url;
+    // A request id is opened once, so the callback matches exactly one history entry.
+    const request = launch.take();
+    if (request) {
+      recordRequest(action, values, request);
+      window.location.href = request.url;
+    }
   };
 
   return (
@@ -144,10 +164,10 @@ const StepCard = ({ action, chainId, address, returnToPage }: StepCardProps) => 
       </header>
       {prepared.ok ? (
         <>
-          <QrCode value={prepared.url} />
+          <QrCode value={prepared.url} caption={needsAddress ? undefined : CONNECT_QR_CAPTION} />
           <p className="hint">A new QR every {QR_ROTATE_MS / 1000} s: Adena accepts each request once.</p>
           <div className="card-actions">
-            <Button variant="primary" size="lg" icon={<ExternalIcon />} onClick={open}>
+            <Button variant="primary" size="lg" icon={<ExternalIcon />} disabled={!launch.ready} onClick={open}>
               Open in Adena
             </Button>
             <CopyButton text={prepared.url} label="Copy link" />
@@ -225,6 +245,7 @@ export const MobileExamplePage = () => {
   const relayAccount = useRelay().account;
   const chainId = resolveQuickChain(params.get(CHAIN_PARAM));
   const mode = resolveQuickMode(params.get(MODE_PARAM));
+  const linkBase = resolveLinkBase(params.get(LINK_PARAM));
   const relayMode = mode === 'relay';
   const addressParam = params.get(ADDRESS_PARAM);
   // Relay requests are signed by the account the relay session was paired with.
@@ -234,8 +255,6 @@ export const MobileExamplePage = () => {
   const setParam = (name: string, value: string, keepEmpty = false) =>
     setParams(
       prev => {
-        // Can run before the stripped ?response= reaches prev; never put it back.
-        prev.delete(RESPONSE_PARAM);
         if (value || keepEmpty) {
           prev.set(name, value);
         } else {
@@ -271,9 +290,10 @@ export const MobileExamplePage = () => {
         </Badge>
         <h1>Mobile Quick Test</h1>
         <p>
-          Fixed requests for testing Adena Mobile. Connect first: the send and swap requests are signed by the connected account. In QR mode each request is a deep
+          Fixed requests for testing Adena Mobile. Connect first: the send and swap requests are signed by the connected account and its session. In QR mode each request is a deep
           link QR and Adena shows the transaction in the app after a broadcast; in relay mode a pairing QR, or a link on the phone itself, connects once and
-          requests are sent over the relay. Set <code>?mode=relay</code>, <code>?chain=</code> and <code>?address=</code> in the URL to open this page preconfigured.
+          requests are sent over the relay. Set <code>?mode=relay</code>, <code>?chain=</code>, <code>?address=</code> and <code>?link=https</code> in the URL to open this page
+          preconfigured.
         </p>
         <Link to="/mobile">← All mobile examples</Link>
       </section>
@@ -283,7 +303,10 @@ export const MobileExamplePage = () => {
       {chainId === 'gnoland-1' && <div className="notice">Mainnet: steps 2 and 3 move real GNOT, and the swap has no slippage protection.</div>}
 
       {!relayMode && !isMobileDevice() && (
-        <div className="notice">Scan a QR with the phone camera. A QR Connect returns to the phone, so enter the address below to build the next QR codes here.</div>
+        <div className="notice">
+          To use deep links, open this page on the phone and tap Connect there: a Connect scanned from this screen is answered on the phone, which cannot complete it.
+          From this computer, use the relay.
+        </div>
       )}
 
       <article className="card compact">
@@ -325,10 +348,18 @@ export const MobileExamplePage = () => {
                     spellCheck={false}
                     onChange={event => setParam(ADDRESS_PARAM, event.target.value.trim(), true)}
                   />
-                  <Button size="sm" variant="ghost" onClick={() => (setParam(ADDRESS_PARAM, ''), mobileSessionStore.set(null))}>
+                  <Button size="sm" variant="ghost" onClick={() => (setParam(ADDRESS_PARAM, ''), forgetAccount(address))}>
                     Clear
                   </Button>
                 </div>
+              </div>
+              <div className="field">
+                <label htmlFor="quick-link">Link base</label>
+                <select id="quick-link" className="input" value={linkBase} onChange={event => setParam(LINK_PARAM, event.target.value === 'https' ? 'https' : '')}>
+                  <option value="app">adena://request</option>
+                  <option value="https">https://adena.app/request</option>
+                </select>
+                {linkBase === 'https' && <small className="hint">Opens Adena only once adena.app hosts its app-link files. Otherwise the browser loads adena.app with the request in the URL.</small>}
               </div>
               <label className="check">
                 <input type="checkbox" checked={returnToPage} onChange={event => returnStore.set(event.target.checked)} />
@@ -348,7 +379,7 @@ export const MobileExamplePage = () => {
             ))}
           </>
         ) : (
-          steps.map(step => <StepCard key={step.id} action={step} chainId={chainId} address={address} returnToPage={returnToPage} />)
+          steps.map(step => <StepCard key={step.id} action={step} chainId={chainId} address={address} returnToPage={returnToPage} linkBase={linkBase} />)
         )}
       </div>
     </div>

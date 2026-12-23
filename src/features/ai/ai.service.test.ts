@@ -66,14 +66,14 @@ it.each(['gnoland-1', 'onyx-1'])('authenticates and streams LangGraph responses 
   await expect(session.checkWallet()).rejects.toThrow(SessionEnded);
 });
 
-it('passes the artifact from authenticated SSE to the wallet only on explicit approval', async () => {
+it.each(['prepare_transaction', 'wrap-gnot', 'gnoswap_swap', undefined])('passes the proposal from authenticated SSE to the wallet only on explicit approval (tool name: %s)', async name => {
   const messages = [
     { type: '/bank.MsgSend', value: { from_address: address, to_address: address, amount: '1000000ugnot' } },
     { type: '/vm.m_call', value: { caller: address, pkg_path: 'gno.land/r/demo/counter', func: 'Increment', args: null, send: '', max_deposit: '' } },
   ];
   const { wallet, signal } = setup('onyx-1', window.location.origin, [
     { type: 'ai', content: 'CONFIRM' },
-    { type: 'tool', name: 'prepare_transaction', content: '{"confirmation":"CONFIRM"}', artifact: {
+    { type: 'tool', ...(name === undefined ? {} : { name }), content: '{"confirmation":"CONFIRM"}', artifact: {
       id: 'sse-proposal', kind: 'unsigned_transaction', chain_id: 'onyx-1', from_address: address,
       expires_at: '2099-01-01T00:00:00Z', messages,
     } },

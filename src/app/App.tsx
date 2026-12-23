@@ -9,8 +9,11 @@ import { AppShell } from './AppShell';
 
 const AiPage = lazy(() => import('@/features/ai/AiPage'));
 
-// Old quick links path; keeps ?response= so a pending wallet answer still lands.
-const LegacyQuickLinks = () => <Navigate to={{ pathname: '/mobile/example', search: useLocation().search }} replace />;
+// Old quick links path; keeps the query and the #response= fragment of a wallet answer.
+const LegacyQuickLinks = () => {
+  const { search, hash } = useLocation();
+  return <Navigate to={{ pathname: '/mobile/example', search, hash }} replace />;
+};
 
 export const App = () => (
   <BrowserRouter basename={import.meta.env.BASE_URL.replace(/\/$/, '') || '/'}>

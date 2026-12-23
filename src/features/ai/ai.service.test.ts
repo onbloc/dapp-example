@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
 
-import { connect, conversationText, errorMessage, SessionEnded } from './ai.service';
+import { connect, conversationText, errorMessage, runContext, SessionEnded } from './ai.service';
 import { readProposal, requestProposal } from './proposal';
 
 const address = 'g1jg8mtutu9khhfwc4nxmuhcpftf0pajdhfvsqf5';
@@ -170,4 +170,40 @@ it.each([[429, 'Request limit'], [401, 'Sign-in expired']] as const)('reports %s
 it('excludes raw tool output from chat', () => {
   expect(conversationText({ type: 'tool', tool_call_id: '1', content: 'raw result' })).toBe('');
   expect(conversationText({ type: 'ai', content: [{ type: 'text', text: 'Final answer' }] })).toBe('Final answer');
+});
+
+it('tells the service which cards this page can draw', () => {
+  expect(runContext({ address, chainId: 'onyx-1' }, 'ko')).toEqual({
+    account: address, chain_id: 'onyx-1', locale: 'ko', cards: ['insufficient_balance', 'token_price', 'exchanges', 'realms'],
+  });
+});
+
+it('reports a result with the wallet token and repeats it only after a 503', async () => {
+  const { wallet, signal } = setup();
+  const session = await connect(wallet, signal);
+  const result = { status: 'confirmed' as const, tx_hash: 'a'.repeat(64) };
+  const request = vi.fn(async (url: string, options: RequestInit) => {
+    expect(new URL(url).pathname).toBe('/session-reviews/thread/proposal');
+    expect(options.method).toBe('PUT');
+    expect(new Headers(options.headers).get('authorization')).toBe('Bearer test-token');
+    expect(JSON.parse(String(options.body))).toEqual(result);
+    return Response.json(result);
+  });
+  vi.stubGlobal('fetch', request);
+  vi.useFakeTimers();
+  try {
+    request.mockResolvedValueOnce(new Response(null, { status: 503 }));
+    const report = session.reportResult('thread', 'proposal', result);
+    await vi.runAllTimersAsync();
+    await report;
+    expect(request).toHaveBeenCalledTimes(2);
+    for (const status of [404, 409]) {
+      request.mockClear();
+      request.mockResolvedValueOnce(new Response(null, { status }));
+      await expect(session.reportResult('thread', 'proposal', result)).rejects.toThrow(`(${status})`);
+      expect(request).toHaveBeenCalledTimes(1);
+    }
+  } finally {
+    vi.useRealTimers();
+  }
 });

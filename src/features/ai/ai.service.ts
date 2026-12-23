@@ -2,6 +2,9 @@ import { Client, type Message } from '@langchain/langgraph-sdk';
 
 import { unwrap } from '@/features/web/adena';
 
+import { CARD_KINDS } from './cards';
+import type { TransactionResult } from './transaction-result';
+
 export const serviceUrl = (import.meta.env.VITE_AI_SERVICE_URL || (import.meta.env.DEV ? 'http://127.0.0.1:2026' : '')).replace(/\/+$/, '');
 
 interface PromptCard {
@@ -20,7 +23,15 @@ export interface ChatSession {
   chainId: string;
   checkWallet(): Promise<void>;
   getPromptSuggestions(locale: string): Promise<PromptSuggestions>;
+  /** Tells the service how a proposal ended. Repeating the same result is safe. */
+  reportResult(threadId: string, proposalId: string, result: TransactionResult): Promise<void>;
+  /** Aborted on sign-out. */
+  signal: AbortSignal;
 }
+
+/** Run context. `cards` opts in to structured cards; a service that does not know it ignores it. */
+export const runContext = (session: Pick<ChatSession, 'address' | 'chainId'>, locale: string) =>
+  ({ account: session.address, chain_id: session.chainId, locale, cards: CARD_KINDS });
 
 export class SessionEnded extends Error {}
 
@@ -114,6 +125,23 @@ export async function connect(wallet: AdenaProvider, signal: AbortSignal): Promi
     };
   }
 
+  async function reportResult(threadId: string, proposalId: string, result: TransactionResult) {
+    for (let attempt = 1; ; attempt++) {
+      const response = await fetch(`${serviceUrl}/session-reviews/${encodeURIComponent(threadId)}/${encodeURIComponent(proposalId)}`, {
+        method: 'PUT',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify(result),
+        signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
+        redirect: 'error',
+        credentials: 'omit',
+      });
+      if (response.ok) return;
+      // Only 503 may mean that the result was not stored.
+      if (response.status !== 503 || attempt === 3) throw new Error(errorMessage(response));
+      await new Promise(resolve => { setTimeout(resolve, 1_000 * attempt); });
+    }
+  }
+
   await checkWallet();
   const client = new Client({
     apiUrl: serviceUrl,
@@ -129,5 +157,5 @@ export async function connect(wallet: AdenaProvider, signal: AbortSignal): Promi
       }),
     },
   });
-  return { client, address, chainId, checkWallet, getPromptSuggestions };
+  return { client, address, chainId, checkWallet, getPromptSuggestions, reportResult, signal };
 }

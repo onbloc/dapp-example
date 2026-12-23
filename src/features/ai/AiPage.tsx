@@ -6,12 +6,10 @@ import { adena } from '@/features/web/adena';
 import { Badge } from '@/ui/Badge';
 import { Button } from '@/ui/Button';
 
-import { type ChatSession, connect, conversationText, errorMessage, serviceUrl, SessionEnded } from './ai.service';
+import { type ChatSession, connect, conversationText, errorMessage, type PromptSuggestions, serviceUrl, SessionEnded } from './ai.service';
 import { Answer } from './Answer';
 import { readProposal, requestProposal, type Proposal } from './proposal';
 import './ai.css';
-
-const examples = ['What is my GNOT balance?', 'Show my latest transfers', 'What is the current block height?'];
 
 interface ConversationProps {
   session: ChatSession;
@@ -21,6 +19,7 @@ interface ConversationProps {
 
 function Conversation({ session, newChat, signOut }: ConversationProps) {
   const [draft, setDraft] = useState('');
+  const [suggestions, setSuggestions] = useState<PromptSuggestions>();
   const [error, setError] = useState('');
   const [checking, setChecking] = useState(false);
   const [walletStatus, setWalletStatus] = useState<Record<string, string>>({});
@@ -57,6 +56,21 @@ function Conversation({ session, newChat, signOut }: ConversationProps) {
   useEffect(() => {
     if (log.current) log.current.scrollTop = log.current.scrollHeight;
   }, [messages, busy]);
+
+  useEffect(() => {
+    let active = true;
+    void session.getPromptSuggestions(navigator.language).then(result => {
+      if (active) setSuggestions(result);
+    }, () => {
+      // Suggestions are optional; a failed request must not block the composer.
+    });
+    return () => { active = false; };
+  }, [session]);
+
+  function selectPrompt(prompt: string) {
+    setDraft(prompt);
+    input.current?.focus();
+  }
 
   async function send() {
     const question = draft.trim();
@@ -154,9 +168,17 @@ function Conversation({ session, newChat, signOut }: ConversationProps) {
       {busy && <p role="status">{approving ? 'Waiting for Adena…' : checking && !stream.isLoading ? 'Checking wallet…' : 'Responding…'}</p>}
     </div>
     {error && <p className="ai-error" role="alert">{error}</p>}
-    {!messages.length && <div className="ai-examples">
-      {examples.map(text => <Button key={text} size="sm" disabled={busy} onClick={() => { setDraft(text); input.current?.focus(); }}>{text}</Button>)}
-    </div>}
+    {!messages.length && suggestions && (suggestions.items.length > 0 || suggestions.ad) ? <div className="ai-examples">
+      {suggestions.items.map(({ title, reason, prompt }) => (
+        <Button key={`${title}:${prompt}`} size="sm" disabled={busy} onClick={() => selectPrompt(prompt)}>
+          {title}
+          {reason && <small>{reason}</small>}
+        </Button>
+      ))}
+      {suggestions.ad && (suggestions.ad.prompt
+        ? <Button size="sm" variant="ghost" disabled={busy} onClick={() => selectPrompt(suggestions.ad?.prompt ?? '')}>Sponsored: {suggestions.ad.title}</Button>
+        : <small>Sponsored: {suggestions.ad.title}</small>)}
+    </div> : null}
     <form onSubmit={event => { event.preventDefault(); void send(); }}>
       <textarea ref={input} aria-label="Question" rows={3} placeholder="Ask about your wallet or network" value={draft} disabled={busy} onChange={event => setDraft(event.target.value)} />
       {stream.isLoading
@@ -200,7 +222,8 @@ export default function AiPage() {
     setError('');
     try {
       const chat = await connect(adena(), controller.signal);
-      if (!controller.signal.aborted) setSession(chat);
+      if (controller.signal.aborted) return;
+      setSession(chat);
     } catch (cause) {
       if (!controller.signal.aborted) setError(errorMessage(cause));
     } finally {

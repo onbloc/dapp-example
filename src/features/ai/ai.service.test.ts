@@ -43,6 +43,28 @@ function setup(chainId = 'onyx-1', origin = window.location.origin, finalMessage
 
 afterEach(() => { vi.unstubAllGlobals(); });
 
+it('loads suggestions with the wallet token and preserves the full prompt', async () => {
+  const { wallet, signal } = setup();
+  const session = await connect(wallet, signal);
+  const item = { title: 'Send to g1jg…vsqf5', reason: 'Sent 6 times', prompt: `Send GNOT to ${address}` };
+  const ad = { title: 'Try an app', prompt: null };
+  vi.stubGlobal('fetch', vi.fn(async (url: string, options: RequestInit) => {
+    expect(new URL(url).pathname + new URL(url).search).toBe('/me/prompt-suggestions?locale=ko');
+    expect(new Headers(options.headers).get('authorization')).toBe('Bearer test-token');
+    return Response.json({ items: [item], ad });
+  }));
+  await expect(session.getPromptSuggestions('ko-KR')).resolves.toEqual({ items: [item], ad });
+});
+
+it('keeps empty suggestions empty and rejects failed requests', async () => {
+  const { wallet, signal } = setup();
+  const session = await connect(wallet, signal);
+  vi.stubGlobal('fetch', async () => Response.json({ items: [], ad: null }));
+  await expect(session.getPromptSuggestions('en')).resolves.toEqual({ items: [], ad: null });
+  vi.stubGlobal('fetch', async () => new Response(null, { status: 503 }));
+  await expect(session.getPromptSuggestions('en')).rejects.toThrow('(503)');
+});
+
 it.each(['gnoland-1', 'onyx-1'])('authenticates and streams LangGraph responses on %s', async chain => {
   const { wallet, account, signal } = setup(chain);
   const session = await connect(wallet, signal);

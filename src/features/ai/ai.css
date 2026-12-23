@@ -31,6 +31,8 @@
 .ai-table th { background: var(--surface); }
 .ai-table td { border-top: 1px solid var(--border); }
 .ai-panel form, .ai-examples { margin-top: 20px; }
+.ai-examples .btn { max-width: 100%; text-align: start; white-space: normal; }
+.ai-examples small { display: block; color: var(--text-muted); }
 .ai-panel textarea { background: var(--input-bg); color: var(--text); font: inherit; padding: 12px; border: 1px solid var(--border-strong); border-radius: var(--radius-sm); flex: 1 1 250px; min-width: 0; resize: vertical; }
 .ai-panel textarea:focus-visible { outline: 2px solid var(--accent); }
 .ai-error { color: var(--failure); }

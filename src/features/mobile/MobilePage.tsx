@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Link, useSearchParams } from 'react-router';
+import { Link, useLocation, useNavigate } from 'react-router';
 
 import { ActionGroups, GroupNav } from '@/features/actions/ActionGroups';
 import { stringify } from '@/lib/json';
@@ -11,37 +11,35 @@ import { CodeBlock } from '@/ui/CodeBlock';
 import { CloseIcon } from '@/ui/icons';
 
 import { MOBILE_ACTION_GROUPS } from './actions';
-import { handleCallback, type CallbackResult } from './mobile.service';
-import { defaultCallback, mobileSessionStore, mobileSettingsStore, type MobileSettings } from './mobile.store';
-import { RESPONSE_PARAM, validateCallback } from './protocol';
+import { forgetAccount, handleCallback, type CallbackResult } from './mobile.service';
+import { dappSessionsStore, defaultCallback, findDappSession, mobileSessionStore, mobileSettingsStore, type MobileSettings } from './mobile.store';
+import { isHttpsUrl, readResponseFragment, validateCallback } from './protocol';
 import { RelayCard } from './relay/RelayCard';
 
-// Reads `?response=` once, records it, and strips it from the URL so a reload does not replay it.
+// Reads `#response=` once, records it, and replaces the history entry without it: it may hold the session key.
 export const useWalletCallback = () => {
-  const [params, setParams] = useSearchParams();
+  const { pathname, search, hash } = useLocation();
+  const navigate = useNavigate();
   const [result, setResult] = useState<CallbackResult | { error: string } | null>(null);
-  const encoded = params.get(RESPONSE_PARAM);
+  const encoded = readResponseFragment(hash);
   // StrictMode runs effects twice in development; a response must be recorded once.
   const handled = useRef<string | null>(null);
 
   useEffect(() => {
-    if (!encoded || handled.current === encoded) {
+    if (!encoded) {
       return;
     }
-    handled.current = encoded;
-    try {
-      setResult(handleCallback(encoded));
-    } catch (error) {
-      setResult({ error: error instanceof Error ? error.message : String(error) });
+    if (handled.current !== encoded) {
+      handled.current = encoded;
+      try {
+        setResult(handleCallback(encoded));
+      } catch (error) {
+        setResult({ error: error instanceof Error ? error.message : String(error) });
+      }
     }
-    setParams(
-      prev => {
-        prev.delete(RESPONSE_PARAM);
-        return prev;
-      },
-      { replace: true },
-    );
-  }, [encoded, setParams]);
+    // Removed every time, also when the same answer is opened again. history.replaceState through the router, so its location drops the fragment too.
+    navigate({ pathname, search }, { replace: true });
+  }, [encoded, pathname, search, navigate]);
 
   return [result, () => setResult(null)] as const;
 };
@@ -57,13 +55,19 @@ export const CallbackBanner = ({ result, onDismiss }: { result: CallbackResult |
         <Button variant="ghost" size="sm" icon={<CloseIcon />} onClick={onDismiss} aria-label="Dismiss" />
       </div>
       {'error' in result ? <p>{result.error}</p> : <CodeBlock title="Wallet response" code={stringify(result.response)} tone={result.response.status} />}
-      {'response' in result && !result.entry && <p className="hint">This response does not match a request sent from this browser.</p>}
+      {'response' in result && !result.entry && (
+        <p className="hint">
+          This response does not match a request sent from this browser.
+          {result.unmatchedConnect && ' The Connect was not completed: open this page on the phone and tap Connect there.'}
+        </p>
+      )}
     </div>
   );
 };
 
 const SessionCard = () => {
   const session = useStore(mobileSessionStore);
+  useStore(dappSessionsStore);
 
   return (
     <article className="card compact">
@@ -81,9 +85,11 @@ const SessionCard = () => {
             <dd className="mono">{session.address}</dd>
             <dt>Chain ID</dt>
             <dd className="mono">{session.chainId ?? '-'}</dd>
+            <dt>Deep link session</dt>
+            <dd>{findDappSession(session.address) ? 'ready' : 'none, run Connect below'}</dd>
           </dl>
           <div className="card-actions">
-            <Button size="sm" variant="ghost" onClick={() => mobileSessionStore.set(null)}>
+            <Button size="sm" variant="ghost" onClick={() => forgetAccount()}>
               Forget account
             </Button>
           </div>
@@ -105,7 +111,7 @@ const SettingsCard = () => {
       <header className="card-header">
         <div>
           <h3>Request settings</h3>
-          <p>Applied to every deep link. The wallet sends its response to the callback URL.</p>
+          <p>Applied to every deep link. The wallet sends its response to the callback URL; Connect accepts only this site&apos;s mobile pages.</p>
         </div>
       </header>
       <div className="fields">
@@ -117,7 +123,17 @@ const SettingsCard = () => {
               This page
             </Button>
           </div>
-          {callbackError && <small className="inline-error">{callbackError}. Use <code>npm run dev:https</code> or the deployed page.</small>}
+          {callbackError && (
+            <small className="inline-error">
+              {callbackError}.
+              {!isHttpsUrl(settings.callback) && (
+                <>
+                  {' '}
+                  Use <code>npm run dev:https</code> or the deployed page.
+                </>
+              )}
+            </small>
+          )}
         </div>
         <div className="field">
           <label htmlFor="dapp-name">dApp name</label>
@@ -139,11 +155,11 @@ export const MobilePage = () => {
   return (
     <div className="page">
       <section className="hero">
-        <Badge tone="accent">adena://request · adena://pair · protocol v1</Badge>
+        <Badge tone="accent">adena://request · adena://pair · deep link protocol v2</Badge>
         <h1>Mobile app</h1>
         <p>
           Sends requests to Adena Mobile through deep links, or over the relay after a QR connection. A deep link answer opens the callback URL with{' '}
-          <code>?response=</code>; a relay answer comes back to this page. Pending requests are saved in the history and completed when the response arrives.
+          <code>#response=</code>, and Connect returns the session that signs later requests; a relay answer comes back to this page. Pending requests are saved in the history and completed when the response arrives.
         </p>
         <Link to="/mobile/example">Quick test links →</Link>
       </section>
@@ -152,8 +168,8 @@ export const MobilePage = () => {
 
       {!isMobileDevice() && (
         <div className="notice">
-          You are on a desktop browser. Connect with the relay QR to send transactions to Adena Mobile and get the answers here, or use the QR button on a request to
-          open it on a phone.
+          You are on a desktop browser. Connect with the relay QR to send transactions to Adena Mobile and get the answers here. To use deep links, open this page on the
+          phone and tap Connect there.
         </div>
       )}
 

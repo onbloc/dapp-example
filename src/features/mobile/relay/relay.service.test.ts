@@ -174,6 +174,19 @@ describe('relay pairing', () => {
     expect(relay.unacked(topic)).toHaveLength(0);
   });
 
+  it('completes and acks a response whose data is not an object', async () => {
+    const pairing = await service.pair();
+    const { key, topic } = wallet.approve(pairing.uri);
+    await settle();
+    const entry = await service.send(send, sendValues);
+
+    wallet.publish(topic, key, { type: 'response', id: entry.requestId, response: { requestId: entry.requestId, status: 'success', data: 'signed' } });
+    await settle();
+
+    expect(historyStore.get().find(item => item.id === entry.id)?.status).toBe('success');
+    expect(relay.unacked(topic).filter(item => item.sender === wallet.clientId)).toHaveLength(0);
+  });
+
   it('records a declined pairing without a session', async () => {
     const pairing = await service.pair();
     const pairingKey = hexToBytes(pairing.pairingKey);

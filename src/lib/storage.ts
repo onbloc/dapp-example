@@ -38,13 +38,18 @@ export const createPersistedStore = <T>(key: string, fallback: T) => {
     });
   }
 
+  const set = (next: T | ((prev: T) => T)): void => {
+    state = typeof next === 'function' ? (next as (prev: T) => T)(state) : next;
+    writeStorage(key, state);
+    emit();
+  };
+
   return {
     get: (): T => state,
-    set: (next: T | ((prev: T) => T)): void => {
-      state = typeof next === 'function' ? (next as (prev: T) => T)(state) : next;
-      writeStorage(key, state);
-      emit();
-    },
+    set,
+    // Like set, but starting from what is stored now: another tab may have written before its storage
+    // event arrived here. The in-memory value is used when nothing can be read.
+    update: (next: (stored: T) => T): void => set(next(readStorage(key, state))),
     subscribe: (listener: () => void): (() => void) => {
       listeners.add(listener);
       return () => listeners.delete(listener);

@@ -4,11 +4,22 @@ import { unwrap } from '@/features/web/adena';
 
 export const serviceUrl = (import.meta.env.VITE_AI_SERVICE_URL || (import.meta.env.DEV ? 'http://127.0.0.1:2026' : '')).replace(/\/+$/, '');
 
+interface PromptCard {
+  title: string;
+  prompt: string;
+}
+
+export interface PromptSuggestions {
+  items: (PromptCard & { reason: string })[];
+  ad: { title: string; prompt: string | null } | null;
+}
+
 export interface ChatSession {
   client: Client;
   address: string;
   chainId: string;
   checkWallet(): Promise<void>;
+  getPromptSuggestions(locale: string): Promise<PromptSuggestions>;
 }
 
 export class SessionEnded extends Error {}
@@ -78,6 +89,31 @@ export async function connect(wallet: AdenaProvider, signal: AbortSignal): Promi
     }
   }
 
+  async function getPromptSuggestions(locale: string): Promise<PromptSuggestions> {
+    const query = new URLSearchParams({ locale: locale.split('-')[0] });
+    const response = await fetch(`${serviceUrl}/me/prompt-suggestions?${query}`, {
+      headers: { Authorization: `Bearer ${token}` },
+      signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
+      redirect: 'error',
+      credentials: 'omit',
+    });
+    if (!response.ok) throw new Error(errorMessage(response));
+    const data: unknown = await response.json();
+    if (!data || typeof data !== 'object' || !('items' in data) || !Array.isArray(data.items) || !('ad' in data)) {
+      throw new Error('Invalid prompt suggestions response.');
+    }
+    const items = data.items.filter((item: unknown): item is PromptSuggestions['items'][number] =>
+      !!item && typeof item === 'object' && 'title' in item && typeof item.title === 'string' &&
+      'reason' in item && typeof item.reason === 'string' && 'prompt' in item && typeof item.prompt === 'string');
+    const ad = data.ad;
+    return {
+      items,
+      ad: ad && typeof ad === 'object' && 'title' in ad && typeof ad.title === 'string'
+        ? { title: ad.title, prompt: 'prompt' in ad && typeof ad.prompt === 'string' ? ad.prompt : null }
+        : null,
+    };
+  }
+
   await checkWallet();
   const client = new Client({
     apiUrl: serviceUrl,
@@ -93,5 +129,5 @@ export async function connect(wallet: AdenaProvider, signal: AbortSignal): Promi
       }),
     },
   });
-  return { client, address, chainId, checkWallet };
+  return { client, address, chainId, checkWallet, getPromptSuggestions };
 }

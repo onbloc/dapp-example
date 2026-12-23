@@ -179,6 +179,6 @@ How this example uses it:
 1. **Connect with QR** in the *Relay connection* card shows a pairing QR for 5 minutes. Scan it with the QR scanner in Adena Mobile, not the phone camera.
 2. After the wallet approves, the account is saved like a deep link Connect, and transaction cards show **Send over relay**. The answer completes the History entry and shows on the card.
 3. Only `sign-transaction` and `sign-and-broadcast` go over the relay. Connect is the pairing itself, and `sign-arbitrary` needs a callback the wallet can bind the origin to.
-4. The page acks each relay message after saving its effect, so answers that arrive while the page is closed are received on the next visit (the relay keeps them for up to an hour).
+4. The page acks each relay message after saving its effect, so answers that arrive while the page is closed are received on the next visit (the relay keeps them until the request expires, at least 5 minutes).
 
 The pairing requires an https page (`dapp.url` is the origin the wallet shows), so use `npm run dev:https` or the deployed page. Adena Mobile connects only to the relay its build is configured with: debug and QA builds use the dev relay, and release builds do not support relay pairing yet. This example keeps the pairing and session keys in `localStorage`.

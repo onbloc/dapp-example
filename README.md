@@ -77,6 +77,7 @@ VM Query Eval calls the RPC `vm/qeval` query directly. When the page is served o
 - Progress steps arrive as `custom` stream events. Each event replaces the previous list, and the steps are hidden once the answer starts.
 - **Simulated** is shown only when a proposal has `verification`. It does not mean that the transaction is safe or that it will succeed.
 - `DoContract` answers once a node accepted the transaction, not once a block ran it. The page looks the hash up over RPC and only then sends `confirmed` or `failed` to `PUT /session-reviews/{thread_id}/{proposal_id}`. An outcome it cannot prove is not reported. That includes `TRANSACTION_REJECTED`, which Adena also returns when its window is closed during the broadcast.
+- While a transaction may have been sent without a proven result, a warning stays above the question box, also after **New chat** or **Sign out**. It goes away once the chain has the result or the user confirms that they checked the wallet. It is not kept after a reload.
 - The service deletes a thread 30 days after it was created.
 
 ## Mobile: deep link protocol v2

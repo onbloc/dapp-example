@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
 
-import { describeOutcome, hexHash, lookupOn, lookupTransaction, settle } from './transaction-result';
+import { describeOutcome, followResult, hexHash, lookupOn, lookupTransaction, settle } from './transaction-result';
 
 const base64 = 'l39ALTl6RaGk56jZR+QY9JsvSGBpsc22urxOTBJxjD0=';
 const hex = '977f402d397a45a1a4e7a8d947e418f49b2f486069b1cdb6babc4e4c12718c3d';
@@ -11,7 +11,7 @@ const response = (type: string, data: unknown = null): AdenaResponse =>
 const txResult = (Error: unknown, hash = base64) =>
   Response.json({ result: { hash, tx_result: { ResponseBase: { Error } } } });
 
-afterEach(() => { vi.unstubAllGlobals(); });
+afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 it('reads both hash formats of the wallet as 64 hex characters', () => {
   expect(hexHash(base64)).toBe(hex);
@@ -47,13 +47,13 @@ it('does not report a refusal, which Adena cannot tell from a window closed duri
 });
 
 it('says that the outcome is unknown whenever the transaction may have been sent', () => {
-  for (const type of ['TRANSACTION_REJECTED', 'TRANSACTION_FAILED', 'UNEXPECTED_ERROR']) {
-    expect(describeOutcome(response(type))).toMatch(/outcome is unknown.*Check your wallet/);
+  for (const type of ['TRANSACTION_REJECTED', 'TRANSACTION_FAILED', 'UNEXPECTED_ERROR', 'NETWORK_TIMEOUT', 'ADDED_LATER']) {
+    expect(describeOutcome(response(type))).toEqual({ text: expect.stringMatching(/outcome is unknown.*Check your wallet/), unresolved: true });
   }
-  expect(describeOutcome({ ...response('WALLET_LOCKED'), message: 'Adena is Locked.' })).toBe('Adena is Locked.');
-  expect(describeOutcome(response('TRANSACTION_SUCCESS'))).toContain('not confirmed yet');
-  expect(describeOutcome(response('TRANSACTION_REJECTED'), { status: 'confirmed', tx_hash: hex })).toBe('Confirmed on chain.');
-  expect(describeOutcome(response('TRANSACTION_SUCCESS'), { status: 'failed', tx_hash: hex })).toBe('Failed on chain.');
+  expect(describeOutcome({ ...response('WALLET_LOCKED'), message: 'Adena is Locked.' })).toEqual({ text: 'Adena is Locked.', unresolved: false });
+  expect(describeOutcome(response('TRANSACTION_SUCCESS'))).toEqual({ text: expect.stringContaining('not confirmed yet'), unresolved: true });
+  expect(describeOutcome(response('TRANSACTION_REJECTED'), { status: 'confirmed', tx_hash: hex })).toEqual({ text: 'Confirmed on chain.', unresolved: false });
+  expect(describeOutcome(response('TRANSACTION_SUCCESS'), { status: 'failed', tx_hash: hex })).toEqual({ text: 'Failed on chain.', unresolved: false });
 });
 
 it.each(['confirmed', 'failed'] as const)('takes %s from the chain, whatever the wallet answered', async status => {
@@ -71,4 +71,25 @@ it('leaves an outcome it cannot prove unreported', async () => {
   await expect(settle(response('TRANSACTION_SUCCESS', { hash: base64 }), undefined, signal, wait)).resolves.toBeUndefined();
   await expect(settle(response('TRANSACTION_FAILED', {}), missing, signal, wait)).resolves.toBeUndefined();
   await expect(settle(response('UNEXPECTED_ERROR'), missing, signal, wait)).resolves.toBeUndefined();
+});
+
+it('shows and reports the chain result, and keeps showing it when the report fails', async () => {
+  vi.spyOn(console, 'warn').mockImplementation(() => {});
+  const show = vi.fn();
+  const report = vi.fn().mockRejectedValue(new Error('(404)'));
+  const lookup = vi.fn().mockResolvedValueOnce(undefined).mockResolvedValue('confirmed');
+  await followResult(response('TRANSACTION_SUCCESS', { hash: base64 }), { show, report, lookup, signal }, wait);
+  expect(show.mock.calls).toEqual([
+    [{ text: 'Submitted. Checking the chain…', unresolved: true }],
+    [{ text: 'Confirmed on chain.', unresolved: false }],
+  ]);
+  expect(report).toHaveBeenCalledExactlyOnceWith({ status: 'confirmed', tx_hash: hex });
+});
+
+it('warns about a timeout during the broadcast at once and reports nothing', async () => {
+  const show = vi.fn();
+  const report = vi.fn();
+  await followResult(response('NETWORK_TIMEOUT', {}), { show, report, lookup: vi.fn(), signal }, wait);
+  for (const [outcome] of show.mock.calls) expect(outcome).toEqual({ text: expect.stringMatching(/outcome is unknown/), unresolved: true });
+  expect(report).not.toHaveBeenCalled();
 });

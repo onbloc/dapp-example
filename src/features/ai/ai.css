@@ -64,3 +64,6 @@
 .ai-step-pending, .ai-step-done, .ai-step-skipped { color: var(--text-muted); }
 .ai-step-active { font-weight: 600; }
 .ai-step-failed { color: var(--failure); }
+
+.ai-notice { margin-top: 12px; padding: 10px 14px; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; border: 1px solid var(--failure); border-radius: var(--radius-sm); line-height: 1.5; }
+.ai-notice p { flex: 1 1 260px; margin: 0; }

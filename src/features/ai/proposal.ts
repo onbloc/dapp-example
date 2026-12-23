@@ -61,8 +61,34 @@ export function readProposal(message: unknown, wallet: { address: string; chainI
     verification: readVerification(artifact.verification), estimatedOutput: readEstimatedOutput(artifact.estimated_output) };
 }
 
-export async function requestProposal(wallet: AdenaProvider, session: { checkWallet(): Promise<void> }, proposal: Proposal) {
+/**
+ * Where to draw proposals, by message index. Those of the newest turn are offered unless `offer` is false.
+ * Those handed to the wallet stay at their message even after they expire; `unplaced` are those whose
+ * message is gone, because what happened to a transaction must stay visible.
+ */
+export function placeProposals(messages: unknown[], wallet: { address: string; chainId: string }, handedOver: Record<string, Proposal>, offer: boolean) {
+  const newestTurn = messages.map(message => record(message)?.type).lastIndexOf('human');
+  const placed = new Map<number, Proposal>();
+  const seen = new Set<string>();
+  for (let index = messages.length - 1; index >= 0; index--) {
+    const id = toolArtifact(messages[index])?.id;
+    if (typeof id !== 'string' || seen.has(id)) continue;
+    const proposal = Object.hasOwn(handedOver, id) ? handedOver[id]
+      : offer && newestTurn !== -1 && index > newestTurn ? readProposal(messages[index], wallet) : undefined;
+    if (!proposal) continue;
+    seen.add(id);
+    placed.set(index, proposal);
+  }
+  return { placed, unplaced: Object.values(handedOver).filter(({ id }) => !seen.has(id)) };
+}
+
+export async function requestProposal(wallet: AdenaProvider, session: { checkWallet(): Promise<void> }, proposal: Proposal): Promise<AdenaResponse> {
   await session.checkWallet();
   if (proposal.expires_at <= Date.now()) throw new Error('Transaction proposal expired. Ask for a new proposal.');
-  return wallet.DoContract({ messages: proposal.messages, gasFee: 1, gasWanted: 3_000_000 });
+  try {
+    return await wallet.DoContract({ messages: proposal.messages, gasFee: 1, gasWanted: 3_000_000 });
+  } catch (cause) {
+    // The request reached the wallet, so a lost answer says nothing about the transaction.
+    return { code: 0, status: 'failure', type: 'UNEXPECTED_ERROR', message: cause instanceof Error ? cause.message : '', data: null };
+  }
 }

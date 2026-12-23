@@ -8,12 +8,12 @@ import { Button } from '@/ui/Button';
 
 import { type ChatSession, connect, conversationText, errorMessage, type PromptSuggestions, runContext, serviceUrl, SessionEnded } from './ai.service';
 import { Answer } from './Answer';
-import { formatUnits } from './artifact';
 import { Card } from './Card';
 import { readCard } from './cards';
 import { isAnswering, type ProgressStep, readProgress } from './progress';
-import { readProposal, requestProposal, type Proposal } from './proposal';
-import { describeOutcome, lookupOn, settle } from './transaction-result';
+import { placeProposals, type Proposal, requestProposal } from './proposal';
+import { ProposalCard } from './ProposalCard';
+import { followResult, lookupOn } from './transaction-result';
 import './ai.css';
 
 interface ConversationProps {
@@ -60,15 +60,7 @@ function Conversation({ session, newChat, signOut }: ConversationProps) {
   const busy = stream.isLoading || checking || approving;
   const messages = stream.messages;
   const visibleSteps = stream.isLoading && !isAnswering(messages) ? steps : [];
-  let newestUserMessage = messages.length - 1;
-  while (newestUserMessage >= 0 && messages[newestUserMessage].type !== 'human') newestUserMessage--;
-  const proposals = new Map<string, Proposal>(Object.entries(handedOver));
-  if (!stream.isLoading && newestUserMessage !== -1) {
-    for (const message of messages.slice(newestUserMessage + 1)) {
-      const proposal = readProposal(message, session);
-      if (proposal) proposals.set(proposal.id, proposal);
-    }
-  }
+  const { placed, unplaced } = placeProposals(messages, session, handedOver, !stream.isLoading);
   useEffect(() => {
     if (log.current) log.current.scrollTop = log.current.scrollHeight;
   }, [messages, busy, steps]);
@@ -111,14 +103,6 @@ function Conversation({ session, newChat, signOut }: ConversationProps) {
     }
   }
 
-  async function followResult(response: AdenaResponse, show: (status: string) => void, proposalId: string, thread?: string) {
-    show(response.status === 'success' ? 'Submitted. Checking the chain…' : describeOutcome(response));
-    const result = await settle(response, lookupOn(session.chainId, session.signal), session.signal);
-    show(describeOutcome(response, result));
-    // Only a record for the service: a failure must not hide what happened to the transaction.
-    if (result && thread) await session.reportResult(thread, proposalId, result).catch(console.warn);
-  }
-
   async function approve(proposal: Proposal) {
     if (busy || walletPending.current || walletStatus[proposal.id]) return;
     const thread = threadId.current;
@@ -129,7 +113,12 @@ function Conversation({ session, newChat, signOut }: ConversationProps) {
     try {
       const response = await requestProposal(adena(), session, proposal);
       // Runs on its own, so the chat stays usable while the chain is checked.
-      void followResult(response, show, proposal.id, thread);
+      void followResult(response, {
+        show,
+        report: async result => { if (thread) await session.reportResult(thread, proposal.id, result); },
+        lookup: lookupOn(session.chainId, session.signal),
+        signal: session.signal,
+      });
     } catch (cause) {
       if (cause instanceof SessionEnded) fail(cause);
       show(errorMessage(cause));
@@ -139,6 +128,10 @@ function Conversation({ session, newChat, signOut }: ConversationProps) {
     }
   }
 
+  const proposalCard = (proposal: Proposal) => (
+    <ProposalCard key={proposal.id} proposal={proposal} status={walletStatus[proposal.id]} busy={busy} onReview={() => void approve(proposal)} />
+  );
+
   return <>
     <div className="ai-controls">
       <code>{session.address}</code>
@@ -147,6 +140,8 @@ function Conversation({ session, newChat, signOut }: ConversationProps) {
     </div>
     <div className="ai-log" ref={log} role="log" aria-label="Conversation">
       {messages.map((message, index) => {
+        const proposal = placed.get(index);
+        if (proposal) return proposalCard(proposal);
         const card = readCard(message, session);
         if (card) return <Card key={message.id ?? index} card={card} />;
         const text = conversationText(message);
@@ -156,50 +151,7 @@ function Conversation({ session, newChat, signOut }: ConversationProps) {
           {message.type === 'human' ? <p>{text}</p> : <Answer text={text} />}
         </div>;
       })}
-      {[...proposals.values()].map(proposal => <section key={proposal.id} className="ai-proposal" aria-label="Unsigned transaction">
-        <header className="ai-proposal-header">
-          <div>
-            <p>Transaction proposal</p>
-            <h3>{proposal.messages.length > 1 ? `${proposal.messages.length} actions` : proposal.messages[0].type === '/bank.MsgSend' ? 'Send funds' : 'Contract call'}</h3>
-          </div>
-          <span className="ai-proposal-tags">
-            {proposal.verification && <Badge tone="success">Simulated</Badge>}
-            <span className="ai-proposal-network">{proposal.chain_id}</span>
-          </span>
-        </header>
-        <dl className="ai-proposal-fields ai-proposal-sender">
-          <dt>From</dt><dd><code>{proposal.from_address}</code></dd>
-          {proposal.estimatedOutput && <><dt>Estimated</dt><dd>
-            {formatUnits(proposal.estimatedOutput.amount, proposal.estimatedOutput.decimals)} <code>{proposal.estimatedOutput.token}</code>
-          </dd></>}
-          <dt>Simulation</dt><dd>{proposal.verification
-            ? `Passed near block ${proposal.verification.blockHeight} at ${new Date(proposal.verification.checkedAt).toLocaleTimeString()}. The result can still change.`
-            : 'Not available. Check the details in your wallet.'}</dd>
-        </dl>
-        <ol className="ai-proposal-actions">
-          {proposal.messages.map(({ value }, index) => <li key={index}>
-            {proposal.messages.length > 1 && <p className="ai-proposal-step">Action {index + 1} · {'to_address' in value ? 'Send' : 'Contract call'}</p>}
-            {'to_address' in value ? <>
-              <p className="ai-proposal-value">{value.amount}</p>
-              <dl className="ai-proposal-fields"><dt>To</dt><dd><code>{value.to_address}</code></dd></dl>
-            </> : <>
-              <p className="ai-proposal-value">{value.func}<span>()</span></p>
-              <dl className="ai-proposal-fields">
-                <dt>Realm</dt><dd><code>{value.pkg_path}</code></dd>
-                {value.args?.length ? <><dt>Arguments</dt><dd><code>{JSON.stringify(value.args)}</code></dd></> : null}
-                <dt>Attached</dt><dd><code>{value.send || 'None'}</code></dd>
-                {value.max_deposit && <><dt>Max deposit</dt><dd><code>{value.max_deposit}</code></dd></>}
-              </dl>
-            </>}
-          </li>)}
-        </ol>
-        <footer className="ai-proposal-footer">
-          {walletStatus[proposal.id] ? <p role="status">{walletStatus[proposal.id]}</p> : <>
-            <p>Not signed. Review in your wallet before submitting.</p>
-            <Button size="sm" variant="primary" disabled={busy} onClick={() => void approve(proposal)}>Review in Adena</Button>
-          </>}
-        </footer>
-      </section>)}
+      {unplaced.map(proposalCard)}
       {visibleSteps.length > 0 && <ol className="ai-steps" aria-label="Progress">
         {visibleSteps.map(({ id, title, status }) => <li key={id} className={`ai-step-${status}`}>{title} <small>{status}</small></li>)}
       </ol>}

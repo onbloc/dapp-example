@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { readProposal, requestProposal } from './proposal';
+import { placeProposals, readProposal, requestProposal } from './proposal';
 
 const address = 'g1' + 'q'.repeat(38);
 const recipient = 'g1' + 'p'.repeat(38);
@@ -66,5 +66,36 @@ describe('chat transaction proposal', () => {
     await expect(requestProposal(wallet, { checkWallet: async () => { throw new Error('Wallet changed'); } }, proposal)).rejects.toThrow('Wallet changed');
     await expect(requestProposal(wallet, { checkWallet: async () => {} }, { ...proposal, expires_at: 0 })).rejects.toThrow('expired');
     expect(DoContract).not.toHaveBeenCalled();
+  });
+});
+
+describe('proposal placement', () => {
+  const human = { type: 'human', content: 'Send' };
+  const answer = { type: 'ai', content: 'Ready' };
+  const later = { ...tool, artifact: { ...artifact, id: 'later' } };
+  const proposal = readProposal(tool, session)!;
+  const ids = (placed: Map<number, { id: string }>) => [...placed].map(([index, { id }]) => [index, id]);
+
+  it('offers only the newest turn, at the message that made the proposal', () => {
+    const messages = [human, tool, answer, human, later, answer];
+    expect(ids(placeProposals(messages, session, {}, true).placed)).toEqual([[4, 'later']]);
+    expect(placeProposals(messages, session, {}, false).placed.size).toBe(0);
+    expect(placeProposals([tool], session, {}, true).placed.size).toBe(0);
+  });
+
+  it('keeps a handed-over proposal at its own message after it expired and later questions came', () => {
+    const expired = { ...tool, artifact: { ...artifact, expires_at: '2000-01-01T00:00:00Z' } };
+    const messages = [human, expired, answer, human, answer];
+    expect(placeProposals(messages, session, {}, true).placed.size).toBe(0);
+    for (const offer of [true, false]) {
+      const { placed, unplaced } = placeProposals(messages, session, { proposal }, offer);
+      expect(ids(placed)).toEqual([[1, 'proposal']]);
+      expect(unplaced).toEqual([]);
+    }
+  });
+
+  it('draws a repeated proposal once and never drops one whose message is gone', () => {
+    expect(ids(placeProposals([human, tool, tool], session, {}, true).placed)).toEqual([[2, 'proposal']]);
+    expect(placeProposals([human], session, { proposal }, true).unplaced).toEqual([proposal]);
   });
 });

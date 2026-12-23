@@ -42,8 +42,11 @@ export const lookupOn = (chainId: string, signal: AbortSignal): Lookup | undefin
   return rpc ? hash => lookupTransaction(rpc, hash, signal) : undefined;
 };
 
-// Adena can give these answers after the transaction was sent.
-const MAY_HAVE_BEEN_SENT = ['TRANSACTION_REJECTED', 'TRANSACTION_FAILED', 'UNEXPECTED_ERROR'];
+// Adena checks these before it can send. Any other answer may come after the transaction was sent,
+// so an answer this page does not know counts as an unknown outcome.
+const NOT_SENT = [
+  'NOT_CONNECTED', 'INVALID_FORMAT', 'WALLET_LOCKED', 'ACCOUNT_MISMATCH', 'NO_ACCOUNT', 'UNSUPPORTED_TYPE', 'UNRESOLVED_TRANSACTION_EXISTS',
+];
 
 /** Status text for a wallet answer, without a result while the chain has not decided it. */
 export function describeOutcome(response: AdenaResponse, result?: TransactionResult): string {
@@ -52,9 +55,9 @@ export function describeOutcome(response: AdenaResponse, result?: TransactionRes
   const answer = response.type === 'TRANSACTION_REJECTED'
     ? 'The request was refused or closed in Adena.'
     : response.message || 'The wallet could not complete the request.';
-  return MAY_HAVE_BEEN_SENT.includes(response.type)
-    ? `${answer} The outcome is unknown: the transaction may still have been sent. Check your wallet before trying again.`
-    : answer;
+  return NOT_SENT.includes(response.type)
+    ? answer
+    : `${answer} The outcome is unknown: the transaction may still have been sent. Check your wallet before trying again.`;
 }
 
 /**
@@ -76,4 +79,22 @@ export async function settle(
     const status = await lookup(hash).catch(() => undefined);
     if (status) return { status, tx_hash: hash };
   }
+}
+
+/** Shows what is known about a wallet answer until the chain has decided, then reports a proven result. */
+export async function followResult(
+  response: AdenaResponse,
+  { show, report, lookup, signal }: {
+    show(status: string): void;
+    report(result: TransactionResult): Promise<void>;
+    lookup: Lookup | undefined;
+    signal: AbortSignal;
+  },
+  wait?: () => Promise<void>,
+): Promise<void> {
+  show(response.status === 'success' ? 'Submitted. Checking the chain…' : describeOutcome(response));
+  const result = await settle(response, lookup, signal, wait);
+  show(describeOutcome(response, result));
+  // Only a record for the service: a failure must not hide what happened to the transaction.
+  if (result) await report(result).catch(console.warn);
 }

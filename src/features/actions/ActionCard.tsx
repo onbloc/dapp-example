@@ -5,7 +5,7 @@ import { addHistory, historyStore, updateHistory, type HistoryStatus } from '@/f
 import { usePrefill } from '@/features/history/prefill.store';
 import { draftRequest, prepareRequest, recordRequest } from '@/features/mobile/mobile.service';
 import { dappSessionsStore, mobileSessionStore, mobileSettingsStore } from '@/features/mobile/mobile.store';
-import { dappRelay, prepareRelayRequest } from '@/features/mobile/relay/relay.service';
+import { dappRelay, isSubmitting, prepareRelayRequest } from '@/features/mobile/relay/relay.service';
 import { useRelay } from '@/features/mobile/relay/use-relay';
 import { useLaunchLink } from '@/features/mobile/use-launch-link';
 import { usePreparedRequest, visibleLinkError } from '@/features/mobile/use-prepared-request';
@@ -186,7 +186,7 @@ export const ActionCard = ({ action }: { action: ActionDef }) => {
               Open in Adena
             </Button>
             {canRelay && (
-              <Button variant="secondary" size="lg" icon={<PhoneIcon />} onClick={sendOverRelay}>
+              <Button variant="secondary" size="lg" icon={<PhoneIcon />} loading={isSubmitting(relay, history, action.id)} onClick={sendOverRelay}>
                 Send over relay
               </Button>
             )}

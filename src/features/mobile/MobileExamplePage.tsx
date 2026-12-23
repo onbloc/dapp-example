@@ -33,7 +33,7 @@ import {
   resolveQuickMode,
 } from './quick-links';
 import { RelayCard } from './relay/RelayCard';
-import { dappRelay } from './relay/relay.service';
+import { dappRelay, isSubmitting } from './relay/relay.service';
 import { useRelay } from './relay/use-relay';
 import { buildGnotToGnsSwap, GNOSWAP } from './templates/gnoswap-swap';
 import { useLaunchLink } from './use-launch-link';
@@ -186,11 +186,11 @@ interface RelayStepCardProps {
 }
 
 // Relay mode: the request goes to the paired phone and its answer completes the history entry shown here.
-const RelayStepCard = ({ action, address }: RelayStepCardProps) => {
+export const RelayStepCard = ({ action, address }: RelayStepCardProps) => {
   const history = useStore(historyStore);
   const [entryId, setEntryId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const { walletLink } = useRelay();
+  const relay = useRelay();
   const entry = entryId ? history.find(item => item.id === entryId) : undefined;
   const addressError = !address ? 'Connect over the relay first.' : !isGnoAddress(address) ? `${address} is not a valid g1 address.` : null;
 
@@ -216,10 +216,10 @@ const RelayStepCard = ({ action, address }: RelayStepCardProps) => {
       {addressError ? <p className="empty">{addressError}</p> : <p className="hint">Approve it in Adena Mobile, which opens on this phone or gets a push notification.</p>}
       {error && <p className="inline-error">{error}</p>}
       <div className="card-actions">
-        <Button variant="primary" size="lg" icon={<PhoneIcon />} disabled={Boolean(addressError)} onClick={send}>
+        <Button variant="primary" size="lg" icon={<PhoneIcon />} disabled={Boolean(addressError)} loading={isSubmitting(relay, history, action.id)} onClick={send}>
           Send over relay
         </Button>
-        {entry?.status === 'pending' && walletLink && (
+        {entry?.status === 'pending' && relay.walletLink && (
           <Button variant="ghost" size="sm" icon={<ExternalIcon />} onClick={() => dappRelay.openWallet()}>
             Open Adena
           </Button>

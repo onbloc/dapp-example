@@ -51,6 +51,10 @@ export const prepareRelayRequest = (action: DeepLinkAction, values: FormValues, 
   return { body, expiresAt, expiresInMs: expiresAt - now };
 };
 
+// Whether a request of this action has not reached the relay yet. Another one would get its own id, so the wallet could run both.
+export const isSubmitting = ({ requests }: RelayState, history: HistoryEntry[], actionId: string): boolean =>
+  requests.some(({ id, sent }) => !sent && history.some(entry => entry.requestId === id && entry.actionId === actionId));
+
 // Adena Mobile through @adena-wallet/sdk/mobile, with every connection and request kept in the history.
 export class DappRelay {
   private mobile: AdenaMobile | null = null;

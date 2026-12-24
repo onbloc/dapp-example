@@ -13,7 +13,10 @@ const storage: Storage = {
 };
 
 Object.defineProperty(globalThis, 'localStorage', { value: storage, configurable: true });
-Object.defineProperty(globalThis, 'window', {
-  value: Object.assign(new EventTarget(), { location: new URL('https://onbloc.github.io/dapp-example/mobile') }),
-  configurable: true,
-});
+// Tests that run in jsdom keep its window.
+if (typeof document === 'undefined') {
+  Object.defineProperty(globalThis, 'window', {
+    value: Object.assign(new EventTarget(), { location: new URL('https://onbloc.github.io/dapp-example/mobile') }),
+    configurable: true,
+  });
+}

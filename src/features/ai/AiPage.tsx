@@ -18,6 +18,12 @@ import { ProposalCard, proposalTitle } from './ProposalCard';
 import { followResult, lookupOn, type Outcome } from './transaction-result';
 import './ai.css';
 
+interface Question {
+  question: string;
+  /** Typed into the composer, which gets it back when it is not sent. The answers to a form are still in the form. */
+  typed?: boolean;
+}
+
 interface ConversationProps {
   session: ChatSession;
   notice: ReactNode;
@@ -26,7 +32,7 @@ interface ConversationProps {
   signOut(reason?: string): void;
 }
 
-function Conversation({ session, notice, onOutcome, newChat, signOut }: ConversationProps) {
+export function Conversation({ session, notice, onOutcome, newChat, signOut }: ConversationProps) {
   const [draft, setDraft] = useState('');
   const [suggestions, setSuggestions] = useState<PromptSuggestions>();
   const [error, setError] = useState('');
@@ -43,6 +49,8 @@ function Conversation({ session, notice, onOutcome, newChat, signOut }: Conversa
   const [steps, setSteps] = useState<ProgressStep[]>([]);
   // How many messages there were when the run started: the answer to a result follows an older answer.
   const [runStart, setRunStart] = useState(0);
+  // Kept out of the stream, which would not take it back when the service refuses it.
+  const [sending, setSending] = useState<Question>();
   const threadId = useRef<string>(undefined);
   const walletPending = useRef(false);
   const [approving, setApproving] = useState(false);
@@ -74,9 +82,11 @@ function Conversation({ session, notice, onOutcome, newChat, signOut }: Conversa
   const visibleSteps = stream.isLoading && !isAnswering(messages.slice(runStart)) ? steps : [];
   const { placed, unplaced } = placeProposals(messages, session, handedOver, !stream.isLoading, renewed);
   const lastQuestion = messages.map(({ type }) => type).lastIndexOf('human');
+  // Until the service has the question. A form stays open that long, so its answers survive a failure.
+  const unsent = lastQuestion < runStart ? sending : undefined;
   useEffect(() => {
     if (log.current) log.current.scrollTop = log.current.scrollHeight;
-  }, [messages, busy, steps]);
+  }, [messages, busy, steps, unsent]);
 
   useEffect(() => {
     let active = true;
@@ -93,12 +103,21 @@ function Conversation({ session, notice, onOutcome, newChat, signOut }: Conversa
     input.current?.focus();
   }
 
+  function putBack({ question, typed }: Question) {
+    if (typed) setDraft(current => current || question);
+  }
+
+  function stop() {
+    // Stopping is no error, so the run does not put it back.
+    if (unsent) putBack(unsent);
+    void stream.stop().catch(fail);
+  }
+
   /** Asks a question, or has the AI reply to the result of a finished proposal. */
-  async function run(turn: { question: string; typed?: boolean } | { finishedProposal: string }) {
+  async function run(turn: Question | { finishedProposal: string }) {
     if (busy) return;
     const question = 'question' in turn ? turn.question : undefined;
-    // An answer to a form must not replace what was typed meanwhile.
-    const restore = () => { if (question) setDraft(current => current || question); };
+    const restore = () => { if ('question' in turn) putBack(turn); };
     if (question) questions.current++;
     setError('');
     setSteps([]);
@@ -107,16 +126,16 @@ function Conversation({ session, notice, onOutcome, newChat, signOut }: Conversa
     try {
       await session.checkWallet();
       if ('typed' in turn) setDraft('');
-      const added: Message[] = question ? [{ type: 'human', content: question }] : [];
-      await stream.submit({ messages: added }, {
+      setSending('question' in turn ? turn : undefined);
+      await stream.submit({ messages: question ? [{ type: 'human', content: question }] : [] }, {
         context: runContext(session, navigator.language, 'finishedProposal' in turn ? turn.finishedProposal : undefined),
-        optimisticValues: previous => ({ messages: [...(previous.messages ?? []), ...added] }),
         onError: restore,
       });
     } catch (cause) {
       restore();
       fail(cause);
     } finally {
+      setSending(undefined);
       setChecking(false);
     }
   }
@@ -235,6 +254,7 @@ function Conversation({ session, notice, onOutcome, newChat, signOut }: Conversa
           {message.type === 'human' ? <p>{text}</p> : <Answer text={text} />}
         </div>;
       })}
+      {unsent && <div className="ai-human"><strong>You</strong><p>{unsent.question}</p></div>}
       {unplaced.map(proposalCard)}
       {visibleSteps.length > 0 && <ol className="ai-steps" aria-label="Progress">
         {visibleSteps.map(({ id, title, status }) => <li key={id} className={`ai-step-${status}`}>{title} <small>{status}</small></li>)}
@@ -242,7 +262,7 @@ function Conversation({ session, notice, onOutcome, newChat, signOut }: Conversa
       {busy && <p role="status">{approving ? 'Waiting for Adena…' : renewing ? 'Checking the proposal…' : checking && !stream.isLoading ? 'Checking wallet…' : 'Responding…'}</p>}
     </div>
     {error && <p className="ai-error" role="alert">{error}</p>}
-    {!messages.length && suggestions && (suggestions.items.length > 0 || suggestions.ad) ? <div className="ai-examples">
+    {!messages.length && !unsent && suggestions && (suggestions.items.length > 0 || suggestions.ad) ? <div className="ai-examples">
       {suggestions.items.map(({ title, reason, prompt }) => (
         <Button key={`${title}:${prompt}`} size="sm" disabled={busy} onClick={() => selectPrompt(prompt)}>
           {title}
@@ -257,7 +277,7 @@ function Conversation({ session, notice, onOutcome, newChat, signOut }: Conversa
     <form onSubmit={event => { event.preventDefault(); send(); }}>
       <textarea ref={input} aria-label="Question" rows={3} placeholder="Ask about your wallet or network" value={draft} disabled={busy} onChange={event => setDraft(event.target.value)} />
       {stream.isLoading
-        ? <Button onClick={() => void stream.stop().catch(fail)}>Stop</Button>
+        ? <Button onClick={stop}>Stop</Button>
         : <Button type="submit" variant="primary" disabled={!draft.trim()} loading={checking}>Send</Button>}
     </form>
   </>;

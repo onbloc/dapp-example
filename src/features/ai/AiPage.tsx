@@ -22,7 +22,11 @@ interface Question {
   question: string;
   /** Typed into the composer, which gets it back when it is not sent. The answers to a form are still in the form. */
   typed?: boolean;
+  /** The run ended with an error. */
+  failed?: boolean;
 }
+
+const lastQuestionId = (messages: Message[]) => messages.filter(({ type }) => type === 'human').at(-1)?.id;
 
 interface ConversationProps {
   session: ChatSession;
@@ -51,8 +55,10 @@ export function Conversation({ session, notice, onOutcome, newChat, signOut }: C
   const [runStart, setRunStart] = useState(0);
   // Kept out of the stream, which would not take it back when the service refuses it.
   const [sending, setSending] = useState<Question>();
-  const [stopped, setStopped] = useState<Question>();
-  const stopping = useRef<Promise<void>>(undefined);
+  // Whether the service has a question whose run ended before it showed up. `unknown` when the history cannot be read.
+  const [delivery, setDelivery] = useState<'checking' | 'unknown'>();
+  // Read to find such a question. Shown until the stream has a newer question than `after`.
+  const [history, setHistory] = useState<{ messages: Message[]; after?: string }>();
   const threadId = useRef<string>(undefined);
   const walletPending = useRef(false);
   const [approving, setApproving] = useState(false);
@@ -79,8 +85,8 @@ export function Conversation({ session, notice, onOutcome, newChat, signOut }: C
       if (next) setSteps(next);
     },
   });
-  const busy = stream.isLoading || checking || approving || renewing;
-  const messages = stream.messages;
+  const busy = stream.isLoading || checking || approving || renewing || delivery === 'checking';
+  const messages = history && lastQuestionId(stream.messages) === history.after ? history.messages : stream.messages;
   const visibleSteps = stream.isLoading && !isAnswering(messages.slice(runStart)) ? steps : [];
   const { placed, unplaced } = placeProposals(messages, session, handedOver, !stream.isLoading, renewed);
   const lastQuestion = messages.map(({ type }) => type).lastIndexOf('human');
@@ -109,45 +115,70 @@ export function Conversation({ session, notice, onOutcome, newChat, signOut }: C
     if (typed) setDraft(current => current || question);
   }
 
-  function stop() {
-    stopping.current = stream.stop().catch(fail);
+  function settle() {
+    setSending(undefined);
+    setDelivery(undefined);
   }
 
-  // Runs with the messages read after the stop: a question the service saved is not offered again.
+  /** A failed read does not prove that the question was never sent, so only the user can decide to send it again. */
+  async function confirmDelivery(turn: Question) {
+    if (lastQuestion >= runStart) {
+      if (turn.failed) putBack(turn);
+      return settle();
+    }
+    try {
+      // Without a thread there was no run.
+      const saved = threadId.current ? (await session.client.threads.getState<{ messages?: Message[] }>(threadId.current)).values?.messages ?? [] : [];
+      const id = lastQuestionId(saved);
+      if (id && id !== lastQuestionId(messages)) setHistory({ messages: saved, after: lastQuestionId(stream.messages) });
+      else putBack(turn);
+      settle();
+    } catch (cause) {
+      setDelivery('unknown');
+      if (cause && typeof cause === 'object' && 'status' in cause && cause.status === 401) fail(cause);
+    }
+  }
+
+  // In an effect, so it sees the last messages of the run.
   useEffect(() => {
-    if (!stopped) return;
-    setStopped(undefined);
-    if (lastQuestion < runStart) putBack(stopped);
-  }, [stopped]);
+    if (delivery === 'checking' && sending) void confirmDelivery(sending);
+  }, [delivery]);
 
   /** Asks a question, or has the AI reply to the result of a finished proposal. */
   async function run(turn: Question | { finishedProposal: string }) {
-    if (busy) return;
+    if (busy || delivery) return;
     const question = 'question' in turn ? turn.question : undefined;
-    const restore = () => { if ('question' in turn) putBack(turn); };
     if (question) questions.current++;
     setError('');
     setSteps([]);
     setRunStart(messages.length);
     setChecking(true);
+    let refused = false;
     try {
       await session.checkWallet();
       if ('typed' in turn) setDraft('');
       setSending('question' in turn ? turn : undefined);
       await stream.submit({ messages: question ? [{ type: 'human', content: question }] : [] }, {
         context: runContext(session, navigator.language, 'finishedProposal' in turn ? turn.finishedProposal : undefined),
-        onError: restore,
+        onError: cause => {
+          if (!('question' in turn)) return;
+          const status = cause && typeof cause === 'object' && 'status' in cause ? Number(cause.status) : 0;
+          refused = status >= 400 && status < 500;
+          setSending({ ...turn, failed: true });
+        },
       });
-      if (stopping.current) {
-        await stopping.current;
-        if ('question' in turn) setStopped(turn);
+      if (!('question' in turn)) return;
+      if (refused) {
+        putBack(turn);
+        settle();
+      } else {
+        setDelivery('checking');
       }
     } catch (cause) {
-      restore();
+      if ('question' in turn) putBack(turn);
+      settle();
       fail(cause);
     } finally {
-      stopping.current = undefined;
-      setSending(undefined);
       setChecking(false);
     }
   }
@@ -159,11 +190,11 @@ export function Conversation({ session, notice, onOutcome, newChat, signOut }: C
 
   // One reply after the other, and none once the user has gone on with another question.
   useEffect(() => {
-    if (busy || !finished.length) return;
+    if (busy || delivery || !finished.length) return;
     const [next, ...rest] = finished;
     setFinished(rest);
     if (next.questions === questions.current) void run({ finishedProposal: next.id });
-  }, [busy, finished]);
+  }, [busy, delivery, finished]);
 
   async function checkAgain(proposal: Proposal) {
     const thread = threadId.current;
@@ -254,7 +285,7 @@ export function Conversation({ session, notice, onOutcome, newChat, signOut }: C
         if (card?.kind === 'input_request') {
           formQuestion = card.question;
           return index > lastQuestion
-            ? <InputRequestForm key={message.id ?? index} form={card} busy={busy} onAnswer={question => void run({ question })} />
+            ? <InputRequestForm key={message.id ?? index} form={card} busy={busy || !!delivery} onAnswer={question => void run({ question })} />
             : <p key={message.id ?? index}>{card.question}</p>;
         }
         if (card) return <Card key={message.id ?? index} card={card} />;
@@ -271,7 +302,7 @@ export function Conversation({ session, notice, onOutcome, newChat, signOut }: C
       {visibleSteps.length > 0 && <ol className="ai-steps" aria-label="Progress">
         {visibleSteps.map(({ id, title, status }) => <li key={id} className={`ai-step-${status}`}>{title} <small>{status}</small></li>)}
       </ol>}
-      {busy && <p role="status">{approving ? 'Waiting for Adena…' : renewing ? 'Checking the proposal…' : checking && !stream.isLoading ? stopping.current ? 'Stopping…' : 'Checking wallet…' : 'Responding…'}</p>}
+      {busy && <p role="status">{approving ? 'Waiting for Adena…' : renewing ? 'Checking the proposal…' : delivery ? 'Checking the chat history…' : checking && !stream.isLoading ? 'Checking wallet…' : 'Responding…'}</p>}
     </div>
     {error && <p className="ai-error" role="alert">{error}</p>}
     {!messages.length && !unsent && suggestions && (suggestions.items.length > 0 || suggestions.ad) ? <div className="ai-examples">
@@ -285,12 +316,17 @@ export function Conversation({ session, notice, onOutcome, newChat, signOut }: C
         ? <Button size="sm" variant="ghost" disabled={busy} onClick={() => selectPrompt(suggestions.ad?.prompt ?? '')}>Sponsored: {suggestions.ad.title}</Button>
         : <small>Sponsored: {suggestions.ad.title}</small>)}
     </div> : null}
+    {delivery === 'unknown' && <div className="ai-notice ai-unconfirmed" role="alert">
+      <p>This message may already have been sent: the chat history could not be read. Sending it again may ask it twice.</p>
+      <Button size="sm" disabled={busy} onClick={() => setDelivery('checking')}>Check again</Button>
+      <Button size="sm" variant="ghost" disabled={busy} onClick={() => { if (sending) putBack(sending); settle(); }}>Try again anyway</Button>
+    </div>}
     {notice}
     <form onSubmit={event => { event.preventDefault(); send(); }}>
       <textarea ref={input} aria-label="Question" rows={3} placeholder="Ask about your wallet or network" value={draft} disabled={busy} onChange={event => setDraft(event.target.value)} />
       {stream.isLoading
-        ? <Button onClick={stop}>Stop</Button>
-        : <Button type="submit" variant="primary" disabled={!draft.trim()} loading={checking}>Send</Button>}
+        ? <Button onClick={() => void stream.stop().catch(fail)}>Stop</Button>
+        : <Button type="submit" variant="primary" disabled={!draft.trim() || !!delivery} loading={checking}>Send</Button>}
     </form>
   </>;
 }

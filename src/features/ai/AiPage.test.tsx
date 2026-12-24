@@ -26,6 +26,9 @@ const events = (...list: [string, unknown][]) => new Response(
   list.map(([event, data]) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`).join(''),
   { headers: { 'Content-Type': 'text/event-stream' } });
 
+const state = (messages: unknown[]) => json({ values: { messages }, checkpoint: { thread_id: 'thread-1', checkpoint_id: 'c1' }, tasks: [], next: [] });
+const hello = { id: 'h1', type: 'human', content: 'Hello' };
+
 let root: Root;
 let stored: unknown[];
 let readState: (() => Response | Promise<Response>) | undefined;
@@ -40,7 +43,7 @@ const session = {
       maxRetries: 0,
       fetch: async (input: RequestInfo | URL, init?: RequestInit) => {
         // Read after a stop.
-        if (String(input).includes('/state')) return readState?.() ?? json({ values: { messages: stored }, checkpoint: { thread_id: 'thread-1', checkpoint_id: 'c1' }, tasks: [], next: [] });
+        if (String(input).includes('/state')) return readState?.() ?? state(stored);
         if (!String(input).endsWith('/runs/stream')) return json({ thread_id: 'thread-1' });
         const body = JSON.parse(String(init?.body));
         sent.push(body.input.messages.map(({ content }: { content: string }) => content));
@@ -74,7 +77,9 @@ function type(element: HTMLInputElement | HTMLTextAreaElement, value: string) {
 
 const click = (element: HTMLElement) => act(async () => element.click());
 const sendTyped = () => click(find<HTMLButtonElement>('form:not(.ai-form) button[type="submit"]')!);
-const stop = () => click([...document.querySelectorAll('button')].find(({ textContent }) => textContent === 'Stop')!);
+const press = (text: string) => click([...document.querySelectorAll('button')].find(({ textContent }) => textContent === text)!);
+const stop = () => press('Stop');
+const sendButton = () => find<HTMLButtonElement>('form:not(.ai-form) button[type="submit"]')!;
 const sendAnswer = () => click(find<HTMLButtonElement>('.ai-form button[type="submit"]')!);
 
 async function openForm() {
@@ -181,21 +186,19 @@ it('keeps the answers of a form when its run is stopped before the service took 
 });
 
 it('does not offer a stopped question again when the service already saved it', async () => {
-  let respond!: () => void;
-  readState = () => new Promise<Response>(resolve => {
-    respond = () => resolve(json({ values: { messages: [{ id: 'h1', type: 'human', content: 'Hello' }] }, checkpoint: { thread_id: 'thread-1', checkpoint_id: 'c1' }, tasks: [], next: [] }));
-  });
+  const waiting: (() => void)[] = [];
+  readState = () => new Promise<Response>(resolve => { waiting.push(() => resolve(state([hello]))); });
   runs.push(untilAborted);
   type(composer(), 'Hello');
   await sendTyped();
   await vi.waitFor(() => expect(sent).toHaveLength(1));
   await stop();
-  await vi.waitFor(() => expect(respond).toBeDefined());
+  await vi.waitFor(() => expect(waiting).not.toHaveLength(0));
   // Not known yet, so nothing can be sent.
   expect(composer().value).toBe('');
   expect(composer().disabled).toBe(true);
   expect(questions()).toEqual(['Hello']);
-  await act(async () => respond());
+  await act(async () => waiting.forEach(respond => respond()));
   await settled();
   expect(composer().value).toBe('');
   expect(questions()).toEqual(['Hello']);
@@ -214,13 +217,98 @@ it('closes a form when the service already saved the answers of the stopped run'
   expect(composer().value).toBe('');
 });
 
-it('puts a stopped question back when the history cannot be read', async () => {
-  readState = () => json({}, 500);
+async function stopUnread(question: string) {
+  readState = () => json({}, 503);
   runs.push(untilAborted);
-  type(composer(), 'Hello');
+  type(composer(), question);
   await sendTyped();
   await vi.waitFor(() => expect(sent).toHaveLength(1));
   await stop();
   await settled();
+}
+
+it('checks the history again before a question that may be saved can be sent again', async () => {
+  await stopUnread('Hello');
+  expect(find('.ai-unconfirmed')?.textContent).toContain('may already have been sent');
+  expect(questions()).toEqual(['Hello']);
+  expect(composer().value).toBe('');
+  type(composer(), 'Another question');
+  expect(sendButton().disabled).toBe(true);
+
+  await press('Check again');
+  await settled();
+  expect(find('.ai-unconfirmed')).not.toBeNull();
+
+  readState = () => state([hello]);
+  await press('Check again');
+  await settled();
+  expect(find('.ai-unconfirmed')).toBeNull();
+  expect(questions()).toEqual(['Hello']);
+  expect(composer().value).toBe('Another question');
+
+  // The next run brings the whole list, which takes over from the one that was read.
+  runs.push(() => events(['values', { messages: [hello, { id: 'h2', type: 'human', content: 'Another question' }, { id: 'a2', type: 'ai', content: 'Sure' }] }]));
+  await sendTyped();
+  await settled();
+  expect(sent).toEqual([['Hello'], ['Another question']]);
+  expect(questions()).toEqual(['Hello', 'Another question']);
+  expect(find('.ai-ai')?.textContent).toContain('Sure');
+});
+
+it('puts an unconfirmed question back once the history does not have it, or when the user accepts the risk', async () => {
+  await stopUnread('Hello');
+  readState = () => state([]);
+  await press('Check again');
+  await settled();
+  expect(composer().value).toBe('Hello');
+  expect(questions()).toEqual([]);
+  expect(sendButton().disabled).toBe(false);
+
+  sent.length = 0;
+  await stopUnread('Hello');
+  expect(find('.ai-unconfirmed')?.textContent).toContain('twice');
+  await press('Try again anyway');
+  expect(find('.ai-unconfirmed')).toBeNull();
+  expect(composer().value).toBe('Hello');
+  expect(sendButton().disabled).toBe(false);
+});
+
+it.each([
+  ['stopped', untilAborted],
+  ['cut off', () => { throw new TypeError('Failed to fetch'); }],
+] as const)('keeps a form closed to sending while its %s run is unconfirmed', async (how, run) => {
+  await openForm();
+  readState = () => json({}, 503);
+  runs.push(run);
+  await sendAnswer();
+  await vi.waitFor(() => expect(sent).toHaveLength(2));
+  if (how === 'stopped') await stop();
+  await settled();
+  expect(find('.ai-unconfirmed')).not.toBeNull();
+  expect(find<HTMLButtonElement>('.ai-form button[type="submit"]')?.disabled).toBe(true);
+  await press('Try again anyway');
+  expectAnswersKept();
+  expect(find<HTMLButtonElement>('.ai-form button[type="submit"]')?.disabled).toBe(false);
+  expect(composer().value).toBe('');
+});
+
+it('finds a saved question after the connection was cut', async () => {
+  stored = [hello];
+  runs.push(() => { throw new TypeError('Failed to fetch'); });
+  type(composer(), 'Hello');
+  await sendTyped();
+  await settled();
+  expect(find('[role="alert"]')).not.toBeNull();
+  expect(questions()).toEqual(['Hello']);
+  expect(composer().value).toBe('');
+});
+
+it('needs no history to offer a question again that the service refused', async () => {
+  readState = () => json({}, 503);
+  runs.push(() => json({}, 429));
+  type(composer(), 'Hello');
+  await sendTyped();
+  await settled();
+  expect(find('.ai-unconfirmed')).toBeNull();
   expect(composer().value).toBe('Hello');
 });

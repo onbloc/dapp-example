@@ -28,7 +28,8 @@ const events = (...list: [string, unknown][]) => new Response(
 
 let root: Root;
 let stored: unknown[];
-let runs: ((body: { input: { messages: { content: string }[] } }) => Response | Promise<Response>)[];
+let readState: (() => Response | Promise<Response>) | undefined;
+let runs: ((signal: AbortSignal) => Response | Promise<Response>)[];
 const sent: string[][] = [];
 
 // The real client and stream: what they keep after a failed run is part of what is tested.
@@ -39,11 +40,11 @@ const session = {
       maxRetries: 0,
       fetch: async (input: RequestInfo | URL, init?: RequestInit) => {
         // Read after a stop.
-        if (String(input).includes('/state')) return json({ values: { messages: stored }, checkpoint: { thread_id: 'thread-1', checkpoint_id: 'c1' }, tasks: [], next: [] });
+        if (String(input).includes('/state')) return readState?.() ?? json({ values: { messages: stored }, checkpoint: { thread_id: 'thread-1', checkpoint_id: 'c1' }, tasks: [], next: [] });
         if (!String(input).endsWith('/runs/stream')) return json({ thread_id: 'thread-1' });
         const body = JSON.parse(String(init?.body));
         sent.push(body.input.messages.map(({ content }: { content: string }) => content));
-        return runs.shift()!(body);
+        return runs.shift()!(init!.signal!);
       },
     },
   }),
@@ -52,6 +53,9 @@ const session = {
   getPromptSuggestions: async () => ({ items: [], ad: null }),
 } as unknown as ChatSession;
 
+const untilAborted = (signal: AbortSignal) => new Promise<Response>((_, reject) => {
+  signal.addEventListener('abort', () => reject(signal.reason));
+});
 const find = <T extends Element = HTMLInputElement>(selector: string) => document.querySelector<T>(selector);
 const composer = () => find<HTMLTextAreaElement>('textarea')!;
 const field = (label: string) => find(`input[aria-label="${label}"]`);
@@ -95,6 +99,7 @@ beforeEach(async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   runs = [];
   stored = [];
+  readState = undefined;
   sent.length = 0;
   document.body.innerHTML = '<main></main>';
   root = createRoot(find('main')!);
@@ -153,7 +158,7 @@ it('puts a refused question back into the composer only', async () => {
 });
 
 it('loses nothing when a run is stopped before the service took the message', async () => {
-  runs.push(() => new Promise<Response>(() => {}));
+  runs.push(untilAborted);
   type(composer(), 'Hello');
   await sendTyped();
   await vi.waitFor(() => expect(sent).toHaveLength(1));
@@ -166,11 +171,56 @@ it('loses nothing when a run is stopped before the service took the message', as
 it('keeps the answers of a form when its run is stopped before the service took the message', async () => {
   await openForm();
   type(composer(), 'Another question');
-  runs.push(() => new Promise<Response>(() => {}));
+  runs.push(untilAborted);
   await sendAnswer();
   await vi.waitFor(() => expect(sent).toHaveLength(2));
   await stop();
   await settled();
   expectAnswersKept();
   expect(composer().value).toBe('Another question');
+});
+
+it('does not offer a stopped question again when the service already saved it', async () => {
+  let respond!: () => void;
+  readState = () => new Promise<Response>(resolve => {
+    respond = () => resolve(json({ values: { messages: [{ id: 'h1', type: 'human', content: 'Hello' }] }, checkpoint: { thread_id: 'thread-1', checkpoint_id: 'c1' }, tasks: [], next: [] }));
+  });
+  runs.push(untilAborted);
+  type(composer(), 'Hello');
+  await sendTyped();
+  await vi.waitFor(() => expect(sent).toHaveLength(1));
+  await stop();
+  await vi.waitFor(() => expect(respond).toBeDefined());
+  // Not known yet, so nothing can be sent.
+  expect(composer().value).toBe('');
+  expect(composer().disabled).toBe(true);
+  expect(questions()).toEqual(['Hello']);
+  await act(async () => respond());
+  await settled();
+  expect(composer().value).toBe('');
+  expect(questions()).toEqual(['Hello']);
+});
+
+it('closes a form when the service already saved the answers of the stopped run', async () => {
+  await openForm();
+  stored = [...asked, { id: 'h2', type: 'human', content: answer }];
+  runs.push(untilAborted);
+  await sendAnswer();
+  await vi.waitFor(() => expect(sent).toHaveLength(2));
+  await stop();
+  await settled();
+  expect(find('.ai-form')).toBeNull();
+  expect(questions()).toEqual(['Send', answer]);
+  expect(composer().value).toBe('');
+});
+
+it('puts a stopped question back when the history cannot be read', async () => {
+  readState = () => json({}, 500);
+  runs.push(untilAborted);
+  type(composer(), 'Hello');
+  await sendTyped();
+  await vi.waitFor(() => expect(sent).toHaveLength(1));
+  await stop();
+  await settled();
+  expect(composer().value).toBe('Hello');
 });

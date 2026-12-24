@@ -51,6 +51,8 @@ export function Conversation({ session, notice, onOutcome, newChat, signOut }: C
   const [runStart, setRunStart] = useState(0);
   // Kept out of the stream, which would not take it back when the service refuses it.
   const [sending, setSending] = useState<Question>();
+  const [stopped, setStopped] = useState<Question>();
+  const stopping = useRef<Promise<void>>(undefined);
   const threadId = useRef<string>(undefined);
   const walletPending = useRef(false);
   const [approving, setApproving] = useState(false);
@@ -108,10 +110,15 @@ export function Conversation({ session, notice, onOutcome, newChat, signOut }: C
   }
 
   function stop() {
-    // Stopping is no error, so the run does not put it back.
-    if (unsent) putBack(unsent);
-    void stream.stop().catch(fail);
+    stopping.current = stream.stop().catch(fail);
   }
+
+  // Runs with the messages read after the stop: a question the service saved is not offered again.
+  useEffect(() => {
+    if (!stopped) return;
+    setStopped(undefined);
+    if (lastQuestion < runStart) putBack(stopped);
+  }, [stopped]);
 
   /** Asks a question, or has the AI reply to the result of a finished proposal. */
   async function run(turn: Question | { finishedProposal: string }) {
@@ -131,10 +138,15 @@ export function Conversation({ session, notice, onOutcome, newChat, signOut }: C
         context: runContext(session, navigator.language, 'finishedProposal' in turn ? turn.finishedProposal : undefined),
         onError: restore,
       });
+      if (stopping.current) {
+        await stopping.current;
+        if ('question' in turn) setStopped(turn);
+      }
     } catch (cause) {
       restore();
       fail(cause);
     } finally {
+      stopping.current = undefined;
       setSending(undefined);
       setChecking(false);
     }
@@ -259,7 +271,7 @@ export function Conversation({ session, notice, onOutcome, newChat, signOut }: C
       {visibleSteps.length > 0 && <ol className="ai-steps" aria-label="Progress">
         {visibleSteps.map(({ id, title, status }) => <li key={id} className={`ai-step-${status}`}>{title} <small>{status}</small></li>)}
       </ol>}
-      {busy && <p role="status">{approving ? 'Waiting for Adena…' : renewing ? 'Checking the proposal…' : checking && !stream.isLoading ? 'Checking wallet…' : 'Responding…'}</p>}
+      {busy && <p role="status">{approving ? 'Waiting for Adena…' : renewing ? 'Checking the proposal…' : checking && !stream.isLoading ? stopping.current ? 'Stopping…' : 'Checking wallet…' : 'Responding…'}</p>}
     </div>
     {error && <p className="ai-error" role="alert">{error}</p>}
     {!messages.length && !unsent && suggestions && (suggestions.items.length > 0 || suggestions.ad) ? <div className="ai-examples">

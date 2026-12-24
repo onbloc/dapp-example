@@ -179,7 +179,8 @@ export async function connect(wallet: AdenaProvider, signal: AbortSignal): Promi
         ...init,
         redirect: 'error',
         credentials: 'omit',
-        signal: init?.signal ? AbortSignal.any([signal, init.signal]) : signal,
+        // Only reads: a run may take long. The chat waits for the read after a stop.
+        signal: AbortSignal.any([signal, ...(init?.signal ? [init.signal] : []), ...((init?.method ?? 'GET') === 'GET' ? [AbortSignal.timeout(10_000)] : [])]),
       }),
     },
   });

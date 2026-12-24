@@ -240,3 +240,18 @@ it('checks an expired proposal again with the wallet token', async () => {
   request.mockResolvedValueOnce(new Response(null, { status: 401 }));
   await expect(session.renewProposal('thread', expired)).rejects.toThrow(SessionEnded);
 });
+
+it('limits the time of a history read but not of a run', async () => {
+  const { wallet, signal } = setup();
+  const session = await connect(wallet, signal);
+  const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(AbortSignal.abort(new Error('Too slow')));
+  const request = vi.fn(async (_: string, options: RequestInit) => {
+    options.signal?.throwIfAborted();
+    return Response.json({ thread_id: 'example' });
+  });
+  vi.stubGlobal('fetch', request);
+  await expect(session.client.threads.getState('example')).rejects.toThrow('Too slow');
+  expect(timeout).toHaveBeenCalledWith(10_000);
+  await expect(session.client.threads.create()).resolves.toMatchObject({ thread_id: 'example' });
+  timeout.mockRestore();
+});

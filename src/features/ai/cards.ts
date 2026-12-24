@@ -1,13 +1,16 @@
 import { label, record, toolArtifact, unsigned, zonedTime } from './artifact';
+import { type InputRequest, readInputRequest } from './input-request';
 
 export type AnswerCard =
   | { kind: 'insufficient_balance'; required: string; available: string; shortfall: string }
   | { kind: 'token_price'; name: string; price: string; priceAt?: number; change?: number; stale: boolean; provider: string; sourceChain: string }
   | { kind: 'exchanges'; sourceChain: string; items: { name: string; url: string }[] }
-  | { kind: 'realms'; items: { path: string; app: string | null }[]; notFound: string[] };
+  | { kind: 'realms'; items: { path: string; app: string | null }[]; notFound: string[] }
+  | { kind: 'deposit_address'; address: string; chainId: string }
+  | InputRequest;
 
 /** Sent as `context.cards`. The service only makes the cards a client says it can draw. */
-export const CARD_KINDS: AnswerCard['kind'][] = ['insufficient_balance', 'token_price', 'exchanges', 'realms'];
+export const CARD_KINDS: AnswerCard['kind'][] = ['insufficient_balance', 'token_price', 'exchanges', 'realms', 'deposit_address', 'input_request'];
 
 const isHttps = (value: unknown): value is string => {
   if (typeof value !== 'string' || !URL.canParse(value)) return false;
@@ -55,5 +58,10 @@ export function readCard(message: unknown, wallet: { address: string; chainId: s
       }
       return items.length || card.not_found.length ? { kind: card.kind, items, notFound: card.not_found } : undefined;
     }
+    // The service's copy of the address is only compared: the one drawn is the wallet's own.
+    case 'deposit_address':
+      return card.account === wallet.address ? { kind: card.kind, address: wallet.address, chainId: wallet.chainId } : undefined;
+    case 'input_request':
+      return readInputRequest(card);
   }
 }

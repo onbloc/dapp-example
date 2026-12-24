@@ -10,6 +10,7 @@ import { type ChatSession, connect, conversationText, errorMessage, type PromptS
 import { Answer } from './Answer';
 import { Card } from './Card';
 import { readCard } from './cards';
+import { InputRequestForm } from './InputRequestForm';
 import { isAnswering, type ProgressStep, readProgress } from './progress';
 import { placeProposals, type Proposal, requestProposal } from './proposal';
 import { OutcomeNotice, type Unresolved } from './OutcomeNotice';
@@ -33,7 +34,15 @@ function Conversation({ session, notice, onOutcome, newChat, signOut }: Conversa
   const [walletStatus, setWalletStatus] = useState<Record<string, string>>({});
   // Kept after they expire: what happened to a transaction must stay visible, or it may be sent twice.
   const [handedOver, setHandedOver] = useState<Record<string, Proposal>>({});
+  const [renewed, setRenewed] = useState<Record<string, Proposal>>({});
+  const [notes, setNotes] = useState<Record<string, string>>({});
+  const [renewing, setRenewing] = useState(false);
+  // Recorded results the AI may reply to, each with the number of questions asked when its proposal was handed over.
+  const [finished, setFinished] = useState<{ id: string; questions: number }[]>([]);
+  const questions = useRef(0);
   const [steps, setSteps] = useState<ProgressStep[]>([]);
+  // How many messages there were when the run started: the answer to a result follows an older answer.
+  const [runStart, setRunStart] = useState(0);
   const threadId = useRef<string>(undefined);
   const walletPending = useRef(false);
   const [approving, setApproving] = useState(false);
@@ -60,10 +69,11 @@ function Conversation({ session, notice, onOutcome, newChat, signOut }: Conversa
       if (next) setSteps(next);
     },
   });
-  const busy = stream.isLoading || checking || approving;
+  const busy = stream.isLoading || checking || approving || renewing;
   const messages = stream.messages;
-  const visibleSteps = stream.isLoading && !isAnswering(messages) ? steps : [];
-  const { placed, unplaced } = placeProposals(messages, session, handedOver, !stream.isLoading);
+  const visibleSteps = stream.isLoading && !isAnswering(messages.slice(runStart)) ? steps : [];
+  const { placed, unplaced } = placeProposals(messages, session, handedOver, !stream.isLoading, renewed);
+  const lastQuestion = messages.map(({ type }) => type).lastIndexOf('human');
   useEffect(() => {
     if (log.current) log.current.scrollTop = log.current.scrollHeight;
   }, [messages, busy, steps]);
@@ -83,37 +93,89 @@ function Conversation({ session, notice, onOutcome, newChat, signOut }: Conversa
     input.current?.focus();
   }
 
-  async function send() {
-    const question = draft.trim();
-    if (busy || !question) return;
+  /** Asks a question, or has the AI reply to the result of a finished proposal. */
+  async function run(turn: { question: string; typed?: boolean } | { finishedProposal: string }) {
+    if (busy) return;
+    const question = 'question' in turn ? turn.question : undefined;
+    // An answer to a form must not replace what was typed meanwhile.
+    const restore = () => { if (question) setDraft(current => current || question); };
+    if (question) questions.current++;
     setError('');
     setSteps([]);
+    setRunStart(messages.length);
     setChecking(true);
     try {
       await session.checkWallet();
-      const message: Message = { type: 'human', content: question };
-      setDraft('');
-      await stream.submit({ messages: [message] }, {
-        context: runContext(session, navigator.language),
-        optimisticValues: previous => ({ messages: [...(previous.messages ?? []), message] }),
-        onError: () => setDraft(question),
+      if ('typed' in turn) setDraft('');
+      const added: Message[] = question ? [{ type: 'human', content: question }] : [];
+      await stream.submit({ messages: added }, {
+        context: runContext(session, navigator.language, 'finishedProposal' in turn ? turn.finishedProposal : undefined),
+        optimisticValues: previous => ({ messages: [...(previous.messages ?? []), ...added] }),
+        onError: restore,
       });
     } catch (cause) {
-      setDraft(question);
+      restore();
       fail(cause);
     } finally {
       setChecking(false);
     }
   }
 
+  function send() {
+    const question = draft.trim();
+    if (question) void run({ question, typed: true });
+  }
+
+  // One reply after the other, and none once the user has gone on with another question.
+  useEffect(() => {
+    if (busy || !finished.length) return;
+    const [next, ...rest] = finished;
+    setFinished(rest);
+    if (next.questions === questions.current) void run({ finishedProposal: next.id });
+  }, [busy, finished]);
+
+  async function checkAgain(proposal: Proposal) {
+    const thread = threadId.current;
+    if (busy || !thread) return;
+    const note = (text: string) => setNotes(previous => ({ ...previous, [proposal.id]: text }));
+    note('');
+    setRenewing(true);
+    try {
+      const renewal = await session.renewProposal(thread, proposal);
+      switch (renewal.status) {
+        case 'renewed':
+          setRenewed(previous => ({ ...previous, [proposal.id]: renewal.proposal }));
+          break;
+        case 'new_proposal_required': {
+          const question = messages[lastQuestion];
+          if (question) setDraft(current => current || conversationText(question));
+          note('This needs a new proposal. Send your request again.');
+          break;
+        }
+        case 'finished':
+          note('This transaction has already finished. Look in your wallet.');
+          break;
+        case 'refused':
+          note('This transaction would fail now, so it cannot be signed.');
+      }
+    } catch (cause) {
+      if (cause instanceof SessionEnded) fail(cause);
+      else note(errorMessage(cause));
+    } finally {
+      setRenewing(false);
+    }
+  }
+
   async function approve(proposal: Proposal) {
     if (busy || walletPending.current || walletStatus[proposal.id]) return;
     const thread = threadId.current;
+    const asked = questions.current;
     const show = (outcome: Outcome) => {
       setWalletStatus(previous => ({ ...previous, [proposal.id]: outcome.text }));
       onOutcome(proposal, outcome);
     };
     walletPending.current = true;
+    setNotes(({ [proposal.id]: _, ...rest }) => rest);
     setHandedOver(previous => ({ ...previous, [proposal.id]: proposal }));
     setApproving(true);
     try {
@@ -121,13 +183,19 @@ function Conversation({ session, notice, onOutcome, newChat, signOut }: Conversa
       // Runs on its own, so the chat stays usable while the chain is checked.
       void followResult(response, {
         show,
-        report: async result => { if (thread) await session.reportResult(thread, proposal.id, result); },
+        report: async result => {
+          if (thread && await session.reportResult(thread, proposal.id, result)) {
+            setFinished(previous => [...previous, { id: proposal.id, questions: asked }]);
+          }
+        },
         lookup: lookupOn(session.chainId, session.signal),
         signal: session.signal,
       });
     } catch (cause) {
+      // It never reached the wallet, so it can be reviewed again.
+      setHandedOver(({ [proposal.id]: _, ...rest }) => rest);
       if (cause instanceof SessionEnded) fail(cause);
-      show({ text: errorMessage(cause), unresolved: false });
+      else setNotes(previous => ({ ...previous, [proposal.id]: errorMessage(cause) }));
     } finally {
       walletPending.current = false;
       setApproving(false);
@@ -135,8 +203,11 @@ function Conversation({ session, notice, onOutcome, newChat, signOut }: Conversa
   }
 
   const proposalCard = (proposal: Proposal) => (
-    <ProposalCard key={proposal.id} proposal={proposal} status={walletStatus[proposal.id]} busy={busy} onReview={() => void approve(proposal)} />
+    <ProposalCard key={proposal.id} proposal={proposal} status={walletStatus[proposal.id]} renewed={Object.hasOwn(renewed, proposal.id)}
+      note={notes[proposal.id]} busy={busy} onReview={() => void approve(proposal)} onCheckAgain={() => void checkAgain(proposal)} />
   );
+  // The answer beside a form repeats its question.
+  let formQuestion = '';
 
   return <>
     <div className="ai-controls">
@@ -149,9 +220,16 @@ function Conversation({ session, notice, onOutcome, newChat, signOut }: Conversa
         const proposal = placed.get(index);
         if (proposal) return proposalCard(proposal);
         const card = readCard(message, session);
+        if (card?.kind === 'input_request') {
+          formQuestion = card.question;
+          return index > lastQuestion
+            ? <InputRequestForm key={message.id ?? index} form={card} busy={busy} onAnswer={question => void run({ question })} />
+            : <p key={message.id ?? index}>{card.question}</p>;
+        }
         if (card) return <Card key={message.id ?? index} card={card} />;
         const text = conversationText(message);
-        if (!text) return null;
+        if (!text || (message.type === 'ai' && formQuestion.startsWith(text.trim()))) return null;
+        if (message.type === 'human') formQuestion = '';
         return <div key={message.id ?? index} className={`ai-${message.type}`}>
           <strong>{message.type === 'human' ? 'You' : 'Onbloc AI'}</strong>
           {message.type === 'human' ? <p>{text}</p> : <Answer text={text} />}
@@ -161,7 +239,7 @@ function Conversation({ session, notice, onOutcome, newChat, signOut }: Conversa
       {visibleSteps.length > 0 && <ol className="ai-steps" aria-label="Progress">
         {visibleSteps.map(({ id, title, status }) => <li key={id} className={`ai-step-${status}`}>{title} <small>{status}</small></li>)}
       </ol>}
-      {busy && <p role="status">{approving ? 'Waiting for Adena…' : checking && !stream.isLoading ? 'Checking wallet…' : 'Responding…'}</p>}
+      {busy && <p role="status">{approving ? 'Waiting for Adena…' : renewing ? 'Checking the proposal…' : checking && !stream.isLoading ? 'Checking wallet…' : 'Responding…'}</p>}
     </div>
     {error && <p className="ai-error" role="alert">{error}</p>}
     {!messages.length && suggestions && (suggestions.items.length > 0 || suggestions.ad) ? <div className="ai-examples">
@@ -176,7 +254,7 @@ function Conversation({ session, notice, onOutcome, newChat, signOut }: Conversa
         : <small>Sponsored: {suggestions.ad.title}</small>)}
     </div> : null}
     {notice}
-    <form onSubmit={event => { event.preventDefault(); void send(); }}>
+    <form onSubmit={event => { event.preventDefault(); send(); }}>
       <textarea ref={input} aria-label="Question" rows={3} placeholder="Ask about your wallet or network" value={draft} disabled={busy} onChange={event => setDraft(event.target.value)} />
       {stream.isLoading
         ? <Button onClick={() => void stream.stop().catch(fail)}>Stop</Button>

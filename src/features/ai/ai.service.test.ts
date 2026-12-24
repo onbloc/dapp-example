@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 
 import { connect, conversationText, errorMessage, runContext, SessionEnded } from './ai.service';
-import { readProposal, requestProposal } from './proposal';
+import { type Proposal, readProposal, requestProposal } from './proposal';
 
 const address = 'g1jg8mtutu9khhfwc4nxmuhcpftf0pajdhfvsqf5';
 const success = <T>(data: T) => ({ code: 0, type: '', status: 'success' as const, message: '', data });
@@ -174,8 +174,9 @@ it('excludes raw tool output from chat', () => {
 
 it('tells the service which cards this page can draw', () => {
   expect(runContext({ address, chainId: 'onyx-1' }, 'ko')).toEqual({
-    account: address, chain_id: 'onyx-1', locale: 'ko', cards: ['insufficient_balance', 'token_price', 'exchanges', 'realms'],
+    account: address, chain_id: 'onyx-1', locale: 'ko', cards: ['insufficient_balance', 'token_price', 'exchanges', 'realms', 'deposit_address', 'input_request'],
   });
+  expect(runContext({ address, chainId: 'onyx-1' }, 'ko', 'proposal')).toMatchObject({ finished_proposal: 'proposal' });
 });
 
 it('reports a result with the wallet token and repeats it only after a 503', async () => {
@@ -195,7 +196,8 @@ it('reports a result with the wallet token and repeats it only after a 503', asy
     request.mockResolvedValueOnce(new Response(null, { status: 503 }));
     const report = session.reportResult('thread', 'proposal', result);
     await vi.runAllTimersAsync();
-    await report;
+    // A service that does not mention it cannot go on from a result.
+    await expect(report).resolves.toBe(false);
     expect(request).toHaveBeenCalledTimes(2);
     for (const status of [404, 409]) {
       request.mockClear();
@@ -206,4 +208,35 @@ it('reports a result with the wallet token and repeats it only after a 503', asy
   } finally {
     vi.useRealTimers();
   }
+});
+
+it('tells whether the AI can go on from a recorded result', async () => {
+  const { wallet, signal } = setup();
+  const session = await connect(wallet, signal);
+  for (const [can_continue, expected] of [[true, true], [false, false], ['true', false]]) {
+    vi.stubGlobal('fetch', async () => Response.json({ status: 'confirmed', can_continue }));
+    await expect(session.reportResult('thread', 'proposal', { status: 'confirmed', tx_hash: 'a'.repeat(64) })).resolves.toBe(expected);
+  }
+});
+
+it('checks an expired proposal again with the wallet token', async () => {
+  const { wallet, signal } = setup();
+  const session = await connect(wallet, signal);
+  const expired: Proposal = { id: 'a/b', chain_id: 'onyx-1', from_address: address, expires_at: 0, messages: [] };
+  const request = vi.fn(async (url: string, options: RequestInit) => {
+    expect(new URL(url).pathname).toBe('/session-reviews/thread/a%2Fb/renewal');
+    expect(options.method).toBe('POST');
+    expect(new Headers(options.headers).get('authorization')).toBe('Bearer test-token');
+    return Response.json({ status: 'finished', proposal: null });
+  });
+  vi.stubGlobal('fetch', request);
+  await expect(session.renewProposal('thread', expired)).resolves.toEqual({ status: 'finished' });
+  request.mockResolvedValueOnce(new Response(null, { status: 404 }));
+  await expect(session.renewProposal('thread', expired)).resolves.toEqual({ status: 'new_proposal_required' });
+  request.mockResolvedValueOnce(new Response(null, { status: 429 }));
+  await expect(session.renewProposal('thread', expired)).rejects.toThrow('a few seconds');
+  request.mockResolvedValueOnce(new Response(null, { status: 503 }));
+  await expect(session.renewProposal('thread', expired)).rejects.toThrow('(503)');
+  request.mockResolvedValueOnce(new Response(null, { status: 401 }));
+  await expect(session.renewProposal('thread', expired)).rejects.toThrow(SessionEnded);
 });

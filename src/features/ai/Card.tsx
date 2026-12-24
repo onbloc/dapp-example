@@ -1,5 +1,8 @@
 import type { ReactNode } from 'react';
 
+import { QrCode } from '@/features/actions/QrCode';
+import { CopyButton } from '@/ui/CopyButton';
+
 import { formatUnits } from './artifact';
 import type { AnswerCard } from './cards';
 
@@ -12,7 +15,7 @@ const Frame = ({ title, children }: { title: string; children: ReactNode }) => (
   </section>
 );
 
-export function Card({ card }: { card: AnswerCard }) {
+export function Card({ card }: { card: Exclude<AnswerCard, { kind: 'input_request' }> }) {
   switch (card.kind) {
     case 'insufficient_balance':
       return <Frame title="Insufficient balance">
@@ -45,6 +48,11 @@ export function Card({ card }: { card: AnswerCard }) {
           {/* Echoes what was asked for, so it is never a link. */}
           {card.notFound.map(path => <li key={`missing:${path}`}><code>{path}</code> · Not found</li>)}
         </ul>
+      </Frame>;
+    case 'deposit_address':
+      return <Frame title="Your address">
+        <p><code>{card.address}</code> <CopyButton text={card.address} label="Copy address" /></p>
+        <QrCode value={card.address} caption={`Only send ${card.chainId} assets to this address.`} />
       </Frame>;
   }
 }

@@ -2,7 +2,9 @@ import { Client, type Message } from '@langchain/langgraph-sdk';
 
 import { unwrap } from '@/features/web/adena';
 
+import { record } from './artifact';
 import { CARD_KINDS } from './cards';
+import { type Proposal, readRenewal, type Renewal } from './proposal';
 import type { TransactionResult } from './transaction-result';
 
 export const serviceUrl = (import.meta.env.VITE_AI_SERVICE_URL || (import.meta.env.DEV ? 'http://127.0.0.1:2026' : '')).replace(/\/+$/, '');
@@ -23,15 +25,23 @@ export interface ChatSession {
   chainId: string;
   checkWallet(): Promise<void>;
   getPromptSuggestions(locale: string): Promise<PromptSuggestions>;
-  /** Tells the service how a proposal ended. Repeating the same result is safe. */
-  reportResult(threadId: string, proposalId: string, result: TransactionResult): Promise<void>;
+  /**
+   * Tells the service how a proposal ended. Repeating the same result is safe. Resolves to whether a run may go on
+   * from it: a service that does not say so would start the old request again.
+   */
+  reportResult(threadId: string, proposalId: string, result: TransactionResult): Promise<boolean>;
+  /** Checks the same transaction of an expired proposal again, without a run. */
+  renewProposal(threadId: string, expired: Proposal): Promise<Renewal>;
   /** Aborted on sign-out. */
   signal: AbortSignal;
 }
 
-/** Run context. `cards` opts in to structured cards; a service that does not know it ignores it. */
-export const runContext = (session: Pick<ChatSession, 'address' | 'chainId'>, locale: string) =>
-  ({ account: session.address, chain_id: session.chainId, locale, cards: CARD_KINDS });
+/**
+ * Run context. `cards` opts in to structured cards; a service that does not know it ignores it.
+ * `finished_proposal` has the AI reply to the recorded result of that proposal, without a new message.
+ */
+export const runContext = (session: Pick<ChatSession, 'address' | 'chainId'>, locale: string, finishedProposal?: string) =>
+  ({ account: session.address, chain_id: session.chainId, locale, cards: CARD_KINDS, ...(finishedProposal ? { finished_proposal: finishedProposal } : {}) });
 
 export class SessionEnded extends Error {}
 
@@ -125,17 +135,33 @@ export async function connect(wallet: AdenaProvider, signal: AbortSignal): Promi
     };
   }
 
+  const review = (threadId: string, proposalId: string, path: string, init: RequestInit) =>
+    fetch(`${serviceUrl}/session-reviews/${encodeURIComponent(threadId)}/${encodeURIComponent(proposalId)}${path}`, {
+      ...init,
+      signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
+      redirect: 'error',
+      credentials: 'omit',
+    });
+
+  async function renewProposal(threadId: string, expired: Proposal): Promise<Renewal> {
+    const response = await review(threadId, expired.id, '/renewal', { method: 'POST', headers: { Authorization: `Bearer ${token}` } });
+    // Forgotten by the service, or made by one that cannot renew.
+    if (response.status === 404) return { status: 'new_proposal_required' };
+    if (response.status === 401) throw new SessionEnded(errorMessage(response));
+    // Only a pause between two checks, not the run limit.
+    if (response.status === 429) throw new Error('It was checked a moment ago. Try again in a few seconds.');
+    if (!response.ok) throw new Error(errorMessage(response));
+    return readRenewal(await response.json(), expired);
+  }
+
   async function reportResult(threadId: string, proposalId: string, result: TransactionResult) {
     for (let attempt = 1; ; attempt++) {
-      const response = await fetch(`${serviceUrl}/session-reviews/${encodeURIComponent(threadId)}/${encodeURIComponent(proposalId)}`, {
+      const response = await review(threadId, proposalId, '', {
         method: 'PUT',
         headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
         body: JSON.stringify(result),
-        signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
-        redirect: 'error',
-        credentials: 'omit',
       });
-      if (response.ok) return;
+      if (response.ok) return record(await response.json())?.can_continue === true;
       // Only 503 may mean that the result was not stored.
       if (response.status !== 503 || attempt === 3) throw new Error(errorMessage(response));
       await new Promise(resolve => { setTimeout(resolve, 1_000 * attempt); });
@@ -153,9 +179,10 @@ export async function connect(wallet: AdenaProvider, signal: AbortSignal): Promi
         ...init,
         redirect: 'error',
         credentials: 'omit',
-        signal: init?.signal ? AbortSignal.any([signal, init.signal]) : signal,
+        // Only reads: a run may take long. The chat waits for the read after a stop.
+        signal: AbortSignal.any([signal, ...(init?.signal ? [init.signal] : []), ...((init?.method ?? 'GET') === 'GET' ? [AbortSignal.timeout(10_000)] : [])]),
       }),
     },
   });
-  return { client, address, chainId, checkWallet, getPromptSuggestions, reportResult, signal };
+  return { client, address, chainId, checkWallet, getPromptSuggestions, reportResult, renewProposal, signal };
 }

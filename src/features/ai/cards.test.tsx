@@ -4,6 +4,7 @@ import { expect, it } from 'vitest';
 import { formatUnits } from './artifact';
 import { Card } from './Card';
 import { CARD_KINDS, readCard } from './cards';
+import { InputRequestForm } from './InputRequestForm';
 
 const address = 'g1' + 'q'.repeat(38);
 const wallet = { address, chainId: 'onyx-1' };
@@ -12,9 +13,14 @@ const cards = {
   token_price: { kind: 'token_price', chain_id: 'onyx-1', asset: 'gno-land', symbol: 'GNOT', currency: 'USD', price: '0.0336', price_at: '2026-12-23T09:54:35.440000Z', change_24h_percent: -6.75, stale: false, provider: 'CMC', source_chain: 'gnoland-1' },
   exchanges: { kind: 'exchanges', chain_id: 'onyx-1', source_chain: 'gnoland-1', items: [{ name: 'GnoSwap', url: 'https://gnoswap.io/' }] },
   realms: { kind: 'realms', chain_id: 'onyx-1', items: [{ path: 'gno.land/r/gnoswap/router', app: 'GnoSwap' }, { path: 'gno.land/r/demo/router', app: null }], not_found: ['gno.land/r/demo/missing'] },
+  deposit_address: { kind: 'deposit_address', chain_id: 'onyx-1', account: address },
+  input_request: { kind: 'input_request', chain_id: 'onyx-1', question: 'How much?', request: 'Send GNOT', fields: [{ type: 'amount', label: 'Amount', unit: 'GNOT', options: [] }] },
 };
 const read = (artifact: unknown, message = {}) => readCard({ type: 'tool', artifact, ...message }, wallet);
-const render = (artifact: unknown) => renderToStaticMarkup(<Card card={read(artifact)!} />);
+const render = (artifact: unknown) => {
+  const card = read(artifact)!;
+  return renderToStaticMarkup(card.kind === 'input_request' ? <InputRequestForm form={card} busy={false} onAnswer={() => {}} /> : <Card card={card} />);
+};
 
 it('draws every kind it asks the service for', () => {
   expect(Object.keys(cards)).toEqual(CARD_KINDS);
@@ -24,6 +30,8 @@ it('draws every kind it asks the service for', () => {
   const realms = render(cards.realms);
   expect(realms).toMatch(/gno\.land\/r\/demo\/missing<\/code> · Not found/);
   expect(realms).not.toContain('href');
+  expect(render(cards.deposit_address)).toContain(address);
+  expect(render(cards.input_request)).toMatch(/How much\?.*Send GNOT/s);
 });
 
 it('does not claim a change or a fresh price that the service left out', () => {
@@ -45,6 +53,8 @@ it.each([
   [cards.realms, { status: 'error' }],
   [{ ...cards.insufficient_balance, account: 'g1' + 'p'.repeat(38) }],
   [{ ...cards.insufficient_balance, shortfall_ugnot: '1' }],
+  [{ ...cards.deposit_address, account: 'g1' + 'p'.repeat(38) }],
+  [{ ...cards.input_request, fields: [] }],
   [{ ...cards.token_price, price: 'free' }],
   [{ ...cards.exchanges, items: [{ name: 'Bad', url: 'javascript:alert(1)' }] }],
   [{ ...cards.exchanges, items: [{ name: 'Bad', url: 'http://example.com' }] }],

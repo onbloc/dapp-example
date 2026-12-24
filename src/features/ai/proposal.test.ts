@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { placeProposals, readProposal, requestProposal } from './proposal';
+import { placeProposals, readProposal, readRenewal, requestProposal } from './proposal';
 
 const address = 'g1' + 'q'.repeat(38);
 const recipient = 'g1' + 'p'.repeat(38);
@@ -26,7 +26,7 @@ describe('chat transaction proposal', () => {
     { ...tool, status: 'error' },
     { ...tool, artifact: { structured_content: artifact } },
     { ...tool, artifact: { ...artifact, kind: 'quote' } },
-    { ...tool, artifact: { ...artifact, expires_at: '2000-01-01T00:00:00Z' } },
+    { ...tool, artifact: { ...artifact, expires_at: 'soon' } },
     { ...tool, artifact: { ...artifact, from_address: recipient } },
     { ...tool, artifact: { ...artifact, chain_id: 'gnoland-1' } },
     { ...tool, artifact: { ...artifact, messages: [{ type: '/vm.m_run', value: {} }] } },
@@ -100,8 +100,47 @@ describe('proposal placement', () => {
     }
   });
 
+  it('keeps an expired proposal of the newest turn, and draws the renewed one in its place', () => {
+    const expired = { ...tool, artifact: { ...artifact, expires_at: '2000-01-01T00:00:00Z' } };
+    expect(ids(placeProposals([human, expired, answer], session, {}, true).placed)).toEqual([[1, 'proposal']]);
+    expect(placeProposals([human, expired], session, {}, true, { proposal }).placed.get(1)).toBe(proposal);
+    // What was handed to the wallet is never replaced.
+    const handedOver = { ...proposal };
+    expect(placeProposals([human, expired], session, { proposal: handedOver }, true, { proposal }).placed.get(1)).toBe(handedOver);
+  });
+
   it('draws a repeated proposal once and never drops one whose message is gone', () => {
     expect(ids(placeProposals([human, tool, tool], session, {}, true).placed)).toEqual([[2, 'proposal']]);
     expect(placeProposals([human], session, { proposal }, true).unplaced).toEqual([proposal]);
+  });
+});
+
+describe('renewed proposal', () => {
+  const expired = readProposal({ ...tool, artifact: { ...artifact, expires_at: '2000-01-01T00:00:00Z' } }, session)!;
+  const at = (ms: number) => new Date(Date.now() + ms).toISOString();
+  const renewed = { ...artifact, expires_at: at(300_000) };
+
+  it.each(['renewed', 'not_expired'])('takes the same transaction with a new expiry (%s)', status => {
+    expect(readRenewal({ status, proposal: renewed }, expired)).toEqual({
+      status: 'renewed', proposal: { ...expired, expires_at: Date.parse(renewed.expires_at) },
+    });
+  });
+
+  it.each([
+    { ...renewed, id: 'other' },
+    { ...renewed, from_address: recipient },
+    { ...renewed, chain_id: 'gnoland-1' },
+    { ...renewed, messages: [send] },
+    { ...renewed, messages: [{ ...send, value: { ...send.value, amount: '2000000ugnot' } }, call] },
+    { ...renewed, expires_at: at(-1_000) },
+    { ...renewed, expires_at: at(2 * 60 * 60_000) },
+    null,
+  ])('refuses anything else', proposal => {
+    for (const status of ['renewed', 'not_expired']) expect(() => readRenewal({ status, proposal }, expired)).toThrow('invalid renewal');
+  });
+
+  it('passes on why there is none', () => {
+    for (const status of ['new_proposal_required', 'finished', 'refused']) expect(readRenewal({ status, proposal: null }, expired)).toEqual({ status });
+    expect(() => readRenewal({ status: 'later' }, expired)).toThrow('invalid renewal');
   });
 });

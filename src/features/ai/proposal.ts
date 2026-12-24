@@ -33,15 +33,18 @@ function readEstimatedOutput(raw: unknown): Proposal['estimatedOutput'] {
   return { token, amount, decimals: decimals as number };
 }
 
+/** The proposal of a tool message, also one that has expired: `requestProposal` refuses to hand that over. */
+export const readProposal = (message: unknown, wallet: { address: string; chainId: string }): Proposal | undefined =>
+  readProposalArtifact(toolArtifact(message), wallet);
+
 // Unknown top-level fields are ignored, but anything unknown inside the messages would be signed unseen.
-export function readProposal(message: unknown, wallet: { address: string; chainId: string }): Proposal | undefined {
-  const artifact = toolArtifact(message);
+function readProposalArtifact(artifact: Record<string, unknown> | undefined, wallet: { address: string; chainId: string }): Proposal | undefined {
   if (artifact?.kind !== 'unsigned_transaction' || (artifact.schema_version !== undefined && artifact.schema_version !== SCHEMA_VERSION) ||
       typeof artifact.id !== 'string' || !artifact.id ||
       artifact.chain_id !== wallet.chainId || artifact.from_address !== wallet.address ||
       typeof artifact.expires_at !== 'string' || !Array.isArray(artifact.messages) || !artifact.messages.length) return;
   const expires_at = Date.parse(artifact.expires_at);
-  if (!(expires_at > Date.now())) return;
+  if (Number.isNaN(expires_at)) return;
   const messages: Proposal['messages'] = [];
   for (const raw of artifact.messages as unknown[]) {
     const msg = record(raw);
@@ -61,12 +64,44 @@ export function readProposal(message: unknown, wallet: { address: string; chainI
     verification: readVerification(artifact.verification), estimatedOutput: readEstimatedOutput(artifact.estimated_output) };
 }
 
+export type Renewal =
+  | { status: 'renewed'; proposal: Proposal }
+  /** Its terms may have changed, or the service does not know it any more. */
+  | { status: 'new_proposal_required' }
+  /** Its transaction was already reported as confirmed or failed. */
+  | { status: 'finished' }
+  /** The same messages would fail now. */
+  | { status: 'refused' };
+
+const MAX_LIFETIME_MS = 60 * 60 * 1_000;
+
+/** Reads the answer to a renewal. Only the expiry and what is shown beside it may differ from the expired proposal. */
+export function readRenewal(body: unknown, expired: Proposal): Renewal {
+  const { status, proposal: artifact } = record(body) ?? {};
+  switch (status) {
+    case 'new_proposal_required':
+    case 'finished':
+    case 'refused':
+      return { status };
+    // `not_expired`: it was renewed before, but that answer never arrived.
+    case 'not_expired':
+    case 'renewed': {
+      const proposal = readProposalArtifact(record(artifact), { address: expired.from_address, chainId: expired.chain_id });
+      const left = proposal ? proposal.expires_at - Date.now() : 0;
+      if (proposal?.id === expired.id && JSON.stringify(proposal.messages) === JSON.stringify(expired.messages) && left > 0 && left <= MAX_LIFETIME_MS) {
+        return { status: 'renewed', proposal };
+      }
+    }
+  }
+  throw new Error('The AI service sent an invalid renewal.');
+}
+
 /**
  * Where to draw proposals, by message index. Those of the newest turn are offered unless `offer` is false.
- * Those handed to the wallet stay at their message even after they expire; `unplaced` are those whose
+ * A renewed one replaces the expired one of its message. Those handed to the wallet stay at their message even after they expire; `unplaced` are those whose
  * message is gone, because what happened to a transaction must stay visible.
  */
-export function placeProposals(messages: unknown[], wallet: { address: string; chainId: string }, handedOver: Record<string, Proposal>, offer: boolean) {
+export function placeProposals(messages: unknown[], wallet: { address: string; chainId: string }, handedOver: Record<string, Proposal>, offer: boolean, renewed: Record<string, Proposal> = {}) {
   const newestTurn = messages.map(message => record(message)?.type).lastIndexOf('human');
   const placed = new Map<number, Proposal>();
   const seen = new Set<string>();
@@ -74,7 +109,8 @@ export function placeProposals(messages: unknown[], wallet: { address: string; c
     const id = toolArtifact(messages[index])?.id;
     if (typeof id !== 'string' || seen.has(id)) continue;
     const proposal = Object.hasOwn(handedOver, id) ? handedOver[id]
-      : offer && newestTurn !== -1 && index > newestTurn ? readProposal(messages[index], wallet) : undefined;
+      : offer && newestTurn !== -1 && index > newestTurn
+        ? Object.hasOwn(renewed, id) ? renewed[id] : readProposal(messages[index], wallet) : undefined;
     if (!proposal) continue;
     seen.add(id);
     placed.set(index, proposal);
@@ -84,7 +120,7 @@ export function placeProposals(messages: unknown[], wallet: { address: string; c
 
 export async function requestProposal(wallet: AdenaProvider, session: { checkWallet(): Promise<void> }, proposal: Proposal): Promise<AdenaResponse> {
   await session.checkWallet();
-  if (proposal.expires_at <= Date.now()) throw new Error('Transaction proposal expired. Ask for a new proposal.');
+  if (proposal.expires_at <= Date.now()) throw new Error('Transaction proposal expired. Check it again.');
   try {
     return await wallet.DoContract({ messages: proposal.messages, gasFee: 1, gasWanted: 3_000_000 });
   } catch (cause) {

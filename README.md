@@ -73,10 +73,15 @@ VM Query Eval calls the RPC `vm/qeval` query directly. When the page is served o
 `/ai` signs in with `SignArbitrary` and streams a chat from the service set in `VITE_AI_SERVICE_URL`.
 
 - Transaction proposals and answer cards are the `artifact` of a tool message, told apart by its top-level `kind`. Unknown kinds and unknown top-level fields are ignored. A proposal with an unknown message type, message field or `schema_version` is not offered for signing.
-- `context.cards` lists the cards the page can draw: `insufficient_balance`, `token_price`, `exchanges` and `realms`.
+- `context.cards` lists the cards the page can draw: `insufficient_balance`, `token_price`, `exchanges`, `realms`, `deposit_address` and `input_request`.
+- `deposit_address` shows the connected wallet's own address. The address of the service is only compared with it.
+- `input_request` is a form for a missing value or an unclear request. The answers are sent as an ordinary message, `request`, an empty line and one `label: value` line per field, or only the chosen value when `request` is `null`. The page shows the whole message before it is sent, and refuses forms with hidden characters and answers that hold a seed phrase or private key. The form keeps its answers until the service has the message, so a failed send can be repeated.
+- When a run ends before its question shows up, the page reads the thread. A question the service has is shown as sent, and one it does not have can be sent again. If the read fails, sending waits for **Check again** or for the user to accept that it may be asked twice. If another draft was typed meanwhile, the question is kept beside it.
 - Progress steps arrive as `custom` stream events. Each event replaces the previous list, and the steps are hidden once the answer starts.
 - **Simulated** is shown only when a proposal has `verification`. It does not mean that the transaction is safe or that it will succeed.
 - `DoContract` answers once a node accepted the transaction, not once a block ran it. The page looks the hash up over RPC and only then sends `confirmed` or `failed` to `PUT /session-reviews/{thread_id}/{proposal_id}`. An outcome it cannot prove is not reported. That includes `TRANSACTION_REJECTED`, which Adena also returns when its window is closed during the broadcast.
+- When that answer has `can_continue: true`, the page starts one run with no message and `context.finished_proposal`, and the AI replies to the result. The run counts against the daily limit. It is skipped when the user has asked something else or started a new chat meanwhile.
+- **Check again** sends an expired proposal to `POST /session-reviews/{thread_id}/{proposal_id}/renewal`, which does not use a run. The page takes a `renewed` or `not_expired` answer only with the same id and messages and an expiry within the next hour. With `new_proposal_required` the question goes back into the input. A proposal that was handed to the wallet cannot be checked again.
 - While a transaction may have been sent without a proven result, a warning stays above the question box, also after **New chat** or **Sign out**. It goes away once the chain has the result or the user confirms that they checked the wallet. It is not kept after a reload.
 - The service deletes a thread 30 days after it was created.
 

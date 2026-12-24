@@ -1,3 +1,5 @@
+import { useEffect, useState } from 'react';
+
 import { Badge } from '@/ui/Badge';
 import { Button } from '@/ui/Button';
 
@@ -11,11 +13,28 @@ interface ProposalCardProps {
   proposal: Proposal;
   /** What happened after it was handed to the wallet. It cannot be reviewed again. */
   status?: string;
+  /** It had expired and was checked again. */
+  renewed: boolean;
+  /** Why it could not be handed over or renewed. */
+  note?: string;
   busy: boolean;
   onReview(): void;
+  onCheckAgain(): void;
 }
 
-export function ProposalCard({ proposal, status, busy, onReview }: ProposalCardProps) {
+function useExpired(expiresAt: number): boolean {
+  const [now, setNow] = useState(Date.now);
+  const expired = now >= expiresAt;
+  useEffect(() => {
+    if (expired) return;
+    const timer = setInterval(() => setNow(Date.now()), 1_000);
+    return () => clearInterval(timer);
+  }, [expired]);
+  return expired;
+}
+
+export function ProposalCard({ proposal, status, renewed, note, busy, onReview, onCheckAgain }: ProposalCardProps) {
+  const expired = useExpired(proposal.expires_at);
   return <section className="ai-proposal" aria-label="Unsigned transaction">
     <header className="ai-proposal-header">
       <div>
@@ -54,8 +73,14 @@ export function ProposalCard({ proposal, status, busy, onReview }: ProposalCardP
       </li>)}
     </ol>
     <footer className="ai-proposal-footer">
-      {status ? <p role="status">{status}</p> : <>
-        <p>Not signed. Review in your wallet before submitting.</p>
+      {!status && note && <p className="ai-error" role="alert">{note}</p>}
+      {status ? <p role="status">{status}</p> : expired ? <>
+        <p>Expired. Check it again before you sign.</p>
+        <Button size="sm" disabled={busy} onClick={onCheckAgain}>Check again</Button>
+      </> : <>
+        <p>{renewed
+          ? 'If you already signed it elsewhere, look in your wallet first. Signing it here sends it again.'
+          : 'Not signed. Review in your wallet before submitting.'}</p>
         <Button size="sm" variant="primary" disabled={busy} onClick={onReview}>Review in Adena</Button>
       </>}
     </footer>

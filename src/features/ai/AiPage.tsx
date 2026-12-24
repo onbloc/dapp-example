@@ -38,6 +38,10 @@ interface ConversationProps {
 
 export function Conversation({ session, notice, onOutcome, newChat, signOut }: ConversationProps) {
   const [draft, setDraft] = useState('');
+  const latestDraft = useRef(draft);
+  latestDraft.current = draft;
+  // Questions to send again that found another draft in the composer.
+  const [kept, setKept] = useState<string[]>([]);
   const [suggestions, setSuggestions] = useState<PromptSuggestions>();
   const [error, setError] = useState('');
   const [checking, setChecking] = useState(false);
@@ -112,7 +116,15 @@ export function Conversation({ session, notice, onOutcome, newChat, signOut }: C
   }
 
   function putBack({ question, typed }: Question) {
-    if (typed) setDraft(current => current || question);
+    if (!typed) return;
+    const current = latestDraft.current.trim();
+    if (!current) setDraft(question);
+    else if (current !== question) setKept(previous => [...previous, question]);
+  }
+
+  function takeKept(index: number, edit: boolean) {
+    if (edit) selectPrompt(kept[index]);
+    setKept(previous => previous.filter((_, at) => at !== index));
   }
 
   function settle() {
@@ -321,6 +333,11 @@ export function Conversation({ session, notice, onOutcome, newChat, signOut }: C
       <Button size="sm" disabled={busy} onClick={() => setDelivery('checking')}>Check again</Button>
       <Button size="sm" variant="ghost" disabled={busy} onClick={() => { if (sending) putBack(sending); settle(); }}>Try again anyway</Button>
     </div>}
+    {kept.map((question, index) => <div key={index} className="ai-notice ai-kept">
+      <p>Kept until the question box is empty: <q>{question}</q></p>
+      <Button size="sm" disabled={busy || !!draft.trim()} onClick={() => takeKept(index, true)}>Edit</Button>
+      <Button size="sm" variant="ghost" onClick={() => takeKept(index, false)}>Discard</Button>
+    </div>)}
     {notice}
     <form onSubmit={event => { event.preventDefault(); send(); }}>
       <textarea ref={input} aria-label="Question" rows={3} placeholder="Ask about your wallet or network" value={draft} disabled={busy} onChange={event => setDraft(event.target.value)} />

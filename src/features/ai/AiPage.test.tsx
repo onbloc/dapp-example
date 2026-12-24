@@ -312,3 +312,22 @@ it('needs no history to offer a question again that the service refused', async 
   expect(find('.ai-unconfirmed')).toBeNull();
   expect(composer().value).toBe('Hello');
 });
+
+it.each(['Check again', 'Try again anyway'])('keeps both the question and a draft typed meanwhile after %s', async action => {
+  const kept = () => [...document.querySelectorAll('.ai-kept q')].map(({ textContent }) => textContent);
+  await stopUnread('Hello');
+  type(composer(), 'Another question');
+  readState = () => state([]);
+  await press(action);
+  await settled();
+  expect(composer().value).toBe('Another question');
+  expect(kept()).toEqual(['Hello']);
+
+  runs.push(() => events(['values', { messages: [{ id: 'h2', type: 'human', content: 'Another question' }] }]));
+  await sendTyped();
+  await settled();
+  expect(kept()).toEqual(['Hello']);
+  await press('Edit');
+  expect(composer().value).toBe('Hello');
+  expect(kept()).toEqual([]);
+});
